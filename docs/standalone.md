@@ -45,8 +45,8 @@ record the exact Git commit you used.
 [Archived PDF record](https://zenodo.org/records/21086549) ·
 [Current manuscript source](manuscript/README.md)
 
-The root citation sidecars describe the v1.0.0 software release. The CFF uses a
-bare author ORCID, and the shared exporter's URL correction is under review.
+The root citation sidecars describe the v1.0.0 software release. The CFF uses
+the author's canonical ORCID URL.
 [CFF](../CITATION.cff) · [CodeMeta](../codemeta.json) ·
 [Zenodo metadata](../.zenodo.json) · [Template #361](https://github.com/docxology/template/issues/361)
 
