@@ -40,6 +40,8 @@ This file contains LaTeX packages and commands that are automatically injected i
     colorlinks=true,
     allcolors=red
 }
+% Link plainnat DOI labels while keeping their original text and line breaks.
+\providecommand{\doi}[1]{doi: \begingroup\urlstyle{rm}\href{https://doi.org/#1}{\nolinkurl{#1}}\endgroup}
 \usepackage[capitalise,noabbrev]{cleveref}
 \usepackage{natbib}
 
