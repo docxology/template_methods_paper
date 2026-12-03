@@ -1,7 +1,9 @@
 # Quickstart
 
-Use Git, uv, and Python 3.14 for the checked workflow. The package declares
-Python 3.12 or newer. The tests and analysis run in the project's locked Python environment.
+Use Git and uv. The default contributor runtime is Python 3.14.
+The same development lock passes the native suite on Python 3.14
+and 3.15, and the package supports Python 3.12 or newer. The tests
+and analysis run in the project's locked Python environment.
 The analysis scripts and their integration tests import shared code from
 a separate, pinned Template checkout.
 
@@ -30,6 +32,7 @@ uv run --no-sync pytest tests --cov=src/template_methods_paper --cov-fail-under=
 
 The test suite imports `template_methods_paper`. Coverage targets
 `src/template_methods_paper/`.
+To use Python 3.15, pass `--python 3.15` to both `uv sync` and `uv run`.
 
 For a clean regeneration, move the tracked `output/` out of the way in
 this working checkout before running the generators. Then generate the
