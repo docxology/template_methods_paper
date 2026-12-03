@@ -4,10 +4,10 @@ type: "manuscript_guide"
 version: "1.0.0"
 ---
 
-# Manuscript (`template_methods_paper/manuscript/`)
+# Manuscript source (`docs/manuscript/`)
 
 Repository-wide agent rules for this exemplar live in
-[`../docs/agent_instructions.md`](../agent_instructions.md). This file
+[`docs/agent_instructions.md`](../agent_instructions.md). This file
 covers **manuscript-specific** editing: file roles, the `{{TOKEN}}` /
 figure protocol, and the section modification workflow.
 
@@ -94,6 +94,6 @@ figure is produced by the thin analysis script from compiled-plan data in
 
 - [`README.md`](README.md) — Quick orientation.
 - [`SYNTAX.md`](SYNTAX.md) — Pandoc + `{{TOKEN}}` syntax reference for this manuscript.
-- [`../docs/rendering_pipeline.md`](../rendering_pipeline.md) — Manuscript → PDF flow.
+- [`docs/rendering_pipeline.md`](../rendering_pipeline.md) — Manuscript → PDF flow.
 - [`../src/manuscript_variables.py`](../../src/template_methods_paper/manuscript_variables.py) — Token generation.
 - [`../scripts/methods_analysis.py`](../../scripts/methods_analysis.py) — Thin orchestrator that writes the figure and analysis outputs.
