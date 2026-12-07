@@ -1,5 +1,7 @@
 # A Domain Language for Specifying Controlled Methods
 
+**Publication:** A Domain Language for Specifying Controlled Methods — Daniel Ari Friedman. Archived on Zenodo: [10.5281/zenodo.21086548](https://doi.org/10.5281/zenodo.21086548) · [Cite this work](CITATION.cff)
+
 This methods-paper exemplar describes a Python domain language for specifying
 controlled procedures. It models quantities, resources, and steps as typed
 records, then validates and compiles each method into a deterministic plan.
