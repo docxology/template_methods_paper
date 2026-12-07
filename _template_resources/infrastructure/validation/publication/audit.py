@@ -13,9 +13,11 @@ import yaml
 from markdown_it import MarkdownIt
 
 from infrastructure.core.pipeline.artifacts import output_inventory_mode_for_project, validate_artifact_manifest
+from infrastructure.core.project_paths import resolve_source_manuscript_dir
 from infrastructure.methods import build_methods_orchestration_plan, validate_methods_orchestration_plan
 from infrastructure.project.drift import run_drift_checks
 from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
+from infrastructure.rendering._pandoc_filters import CROSS_REFERENCE_PREFIXES
 from infrastructure.validation.content.figure_validator import (
     validate_configured_cover_accessibility,
     validate_figure_registry,
@@ -26,7 +28,7 @@ from infrastructure.validation.evidence_registry import (
     validate_text_against_registry,
 )
 from infrastructure.validation.output.artifacts import read_artifact_manifest
-from infrastructure.validation.output.no_mock_enforcer import validate_no_mocks
+from infrastructure.validation.output.no_mock_enforcer import scan_lexical_mock_policy
 from infrastructure.validation.publication.models import PublicationAuditReport, PublicationFinding
 from infrastructure.validation.publication.rendered_provenance import (
     RenderedProvenanceValidation,
@@ -151,7 +153,8 @@ def check_no_mocks(ctx: AuditContext) -> Iterable[PublicationFinding]:
     tests_dir = ctx.project_root / "tests"
     if not tests_dir.is_dir():
         return
-    for violation in validate_no_mocks(tests_dir, ctx.project_root):
+    scan = scan_lexical_mock_policy(tests_dir, ctx.project_root)
+    for violation in (*scan.violations, *scan.errors):
         yield _finding(
             ctx,
             path=f"projects/{ctx.project}/tests",
@@ -207,7 +210,7 @@ def check_methods(ctx: AuditContext) -> Iterable[PublicationFinding]:
 
 def check_evidence(ctx: AuditContext) -> Iterable[PublicationFinding]:
     """Validate manuscript Markdown against the project evidence registry and yield review findings."""
-    manuscript_dir = ctx.project_root / "manuscript"
+    manuscript_dir = resolve_source_manuscript_dir(ctx.project_root)
     if not manuscript_dir.is_dir():
         return
     registry = build_project_evidence_registry(
@@ -227,15 +230,25 @@ def check_evidence(ctx: AuditContext) -> Iterable[PublicationFinding]:
             message=f"evidence registry source path is missing or outside the project: {source_path}",
             remediation="Regenerate the evidence registry from current project artifacts and remove stale paths.",
         )
+    resolved_project_root = ctx.project_root.resolve()
     for markdown_path in sorted(manuscript_dir.glob("*.md")):
         if markdown_path.name in {"AGENTS.md", "README.md", "SYNTAX.md"}:
             continue
         text = markdown_path.read_text(encoding="utf-8")
-        evidence_report = validate_text_against_registry(text, registry, strict=False)
+        try:
+            manuscript_rel = markdown_path.resolve().relative_to(resolved_project_root).as_posix()
+        except ValueError:
+            manuscript_rel = markdown_path.as_posix()
+        evidence_report = validate_text_against_registry(
+            text,
+            registry,
+            strict=False,
+            manuscript_path=manuscript_rel,
+        )
         for evidence_issue in (*evidence_report.errors, *evidence_report.warnings):
             yield _finding(
                 ctx,
-                path=f"projects/{ctx.project}/manuscript/{markdown_path.name}",
+                path=f"projects/{ctx.project}/{markdown_path.relative_to(ctx.project_root).as_posix()}",
                 code="PUBLICATION.EVIDENCE_REVIEW",
                 severity="warning",
                 status="review_required",
@@ -374,12 +387,17 @@ def check_cover_accessibility(ctx: AuditContext) -> Iterable[PublicationFinding]
         )
 
 
+# ``{{#fig:overview}}`` is a cross-reference, not a template section. The
+# lookahead below is redundant with today's grammar -- the identifier after ``#``
+# cannot contain ``:`` -- and is kept so widening that class cannot start flagging
+# cross-references. Its prefixes come from the shared registry rather than a
+# literal alternation of its own.
 _PLACEHOLDER_TOKEN_RE = re.compile(
     r"""
     (?:
         \{\{\{?\s*
         (?:
-            (?!\#(?:fig|tbl|sec|eq|def|prop|thm|lem|cor|rem|ax):)
+            (?!\#(?:CROSS_REFERENCE_ALTERNATION):)
             [\#/>^&!]\s*[A-Za-z_][A-Za-z0-9_.-]*(?:\s+[^{}\n]+)?
             |
             [A-Za-z_][A-Za-z0-9_.-]*
@@ -395,7 +413,7 @@ _PLACEHOLDER_TOKEN_RE = re.compile(
         |
         \$\{\s*(?!\()[#!]?[A-Za-z_][A-Za-z0-9_.-]*(?:[^{}\n]*)?\}
     )
-    """,
+    """.replace("CROSS_REFERENCE_ALTERNATION", "|".join(CROSS_REFERENCE_PREFIXES)),
     re.VERBOSE,
 )
 
@@ -667,6 +685,29 @@ def _verify_native_audit_source(
     source.verify_correspondence(source.reference, reader.root, reader, deadline)
 
 
+def _require_native_published_report(report: PublicationAuditReport) -> None:
+    """Apply the strict verdict and retain the actual bounded finding explanation."""
+    exit_code = validate_publication_audit(report, strict=True)
+    if exit_code:
+        # `validate_publication_audit` collapses two distinct causes (blocking
+        # findings, and strict review findings) to the same non-zero code, so a
+        # refusal built from the code alone names the gate and discards the
+        # finding. `report` carries everything needed: `status` distinguishes
+        # `fail` from `review` (models.py), and both tuples expose each finding's
+        # own `diagnostic_code`. Hosted run 41954325668: all 25 native cells
+        # exited 1 with this one sentence and empty `formats`, so the cause of 25
+        # failures was unrecoverable from the retained evidence.
+        blocking = report.blocking_findings
+        review = report.review_findings
+        first = blocking[0] if blocking else (review[0] if review else None)
+        raise ValueError(
+            "native Source reference lacks strict published rendered evidence: "
+            f"status={report.status} blocking={len(blocking)} review={len(review)} "
+            f"first={first.diagnostic_code if first is not None else 'none'} "
+            f"detail={' '.join(first.message[:512].split()) if first is not None else 'none'}"
+        )
+
+
 def build_native_published_audit(
     source: NativeSourceContext,
     project: str,
@@ -688,8 +729,7 @@ def build_native_published_audit(
         require_figure_accessibility=True,
     )
     _verify_native_audit_source(source, project, reader, deadline)
-    if validate_publication_audit(report, strict=True):
-        raise ValueError("native Source reference lacks strict published rendered evidence")
+    _require_native_published_report(report)
     return report
 
 

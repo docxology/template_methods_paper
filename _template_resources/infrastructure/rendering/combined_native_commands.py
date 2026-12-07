@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 RENDERER_CROSSREF_SCHEMA = "template-source-native-renderer-crossref-parser-v1"
+PANDOC_HTML_WRITER = "html5"
 
 
 def pre_crossref_json_command(command: list[str], writer: str) -> list[str]:
@@ -39,7 +40,7 @@ def pre_crossref_json_command(command: list[str], writer: str) -> list[str]:
             raise ValueError("pre-Crossref PDF parser changed its exact selected writer")
         result[result.index("--to=latex")] = "--to=json"
     else:
-        if result.count("-t") != 1 or result[result.index("-t") + 1] != "html5":
+        if result.count("-t") != 1 or result[result.index("-t") + 1] != PANDOC_HTML_WRITER:
             raise ValueError("pre-Crossref HTML parser changed its exact selected writer")
         result[result.index("-t") + 1] = "json"
     return result
@@ -85,6 +86,13 @@ def pdf_combined_command(
             if value:
                 command.extend(["-V", f"{key}:{value}"])
     command.extend(formalism)
+    command.extend(
+        [
+            "--metadata=template-latex-table-headers:true",
+            "--lua-filter",
+            str(Path(__file__).with_name("_table_header_breaks.lua")),
+        ]
+    )
     if crossref:
         command.extend(["--filter", crossref])
     return command
@@ -94,24 +102,38 @@ def html_metadata_arguments(configuration: object) -> list[str]:
     if not isinstance(configuration, dict):
         return []
     paper = configuration.get("paper") or {}
+    book = configuration.get("book") or {}
     if not isinstance(paper, dict):
         return []
+    if not isinstance(book, dict):
+        book = {}
     arguments = ["--metadata=linkReferences:true"]
-    title, subtitle = paper.get("title"), paper.get("subtitle")
-    description = paper.get("description") or subtitle
+    title = paper.get("title") or book.get("title")
+    subtitle = paper.get("subtitle") or book.get("subtitle")
+    description = paper.get("description") or book.get("description") or subtitle
     if title:
         arguments.extend([f"--metadata=title:{title}", f"--metadata=pagetitle:{title}"])
     if subtitle:
         arguments.append(f"--metadata=subtitle:{subtitle}")
     if description:
         arguments.append(f"--metadata=description:{description}")
-    for entry in configuration.get("authors") or []:
+    authors = configuration.get("authors") or []
+    author_added = False
+    for entry in authors:
         if isinstance(entry, dict) and entry.get("name"):
             arguments.append(f"--metadata=author:{entry['name']}")
+            author_added = True
         elif isinstance(entry, str) and entry:
             arguments.append(f"--metadata=author:{entry}")
+            author_added = True
+    if not author_added and book.get("author"):
+        arguments.append(f"--metadata=author:{book['author']}")
     metadata = configuration.get("metadata")
-    language = str(metadata.get("language") or "en") if isinstance(metadata, dict) else "en"
+    language = (
+        str(metadata.get("language"))
+        if isinstance(metadata, dict) and metadata.get("language")
+        else str(book.get("language") or "en")
+    )
     if language:
         arguments.append(f"--metadata=lang:{language}")
     return arguments
@@ -132,7 +154,7 @@ def html_combined_command(
         pandoc,
         str(combined),
         "-t",
-        "html5",
+        PANDOC_HTML_WRITER,
         "-o",
         str(output),
         "--standalone",

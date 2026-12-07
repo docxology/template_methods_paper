@@ -13,9 +13,9 @@ from typing import Any
 
 from infrastructure.core.implementation_custody import capture_implementation_custody, verify_implementation_custody
 from infrastructure.core.pipeline.artifacts._inventory import collect_stable_output_inventory
-from infrastructure.core.pipeline.fingerprints import tree_records
+from infrastructure.core.pipeline.fingerprint_files import _relative_name
+from infrastructure.core.pipeline.fingerprints import canonical_digest
 from infrastructure.core.project_paths import resolve_source_manuscript_dir
-from infrastructure.project.public_acceptance_scope import RuntimeScope
 from infrastructure.project.public_reference_git import (
     GitReference,
     MAX_FILES,
@@ -28,7 +28,7 @@ from infrastructure.project.public_source_body_admission import (
     admit_source_bodies,
 )
 from infrastructure.project.public_template_contract import validate_public_template_contract
-from infrastructure.reporting.readiness_receipts import _READINESS_SOURCE_METADATA_NAMES, _public_roots
+from infrastructure.reporting.readiness_receipts import _deliverable_fingerprint, _public_roots, _public_source_trees
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
 
 MAX_REFERENCE_BYTES = 512 * 1024 * 1024
@@ -36,6 +36,14 @@ _BINDING_KEYS = (
     "TEMPLATE_PUBLIC_REFERENCE_ROOT",
     "TEMPLATE_PUBLIC_REFERENCE_COMMIT",
     "TEMPLATE_PUBLIC_REFERENCE_FINGERPRINT",
+)
+# A disposable pipeline copy admits the same original DATA for discovery and
+# imports without claiming native-origin tool custody, so it binds through its
+# own key family. Rendering still uses the local toolchain in that copy.
+PIPELINE_REFERENCE_KEYS = (
+    "TEMPLATE_PIPELINE_REFERENCE_ROOT",
+    "TEMPLATE_PIPELINE_REFERENCE_COMMIT",
+    "TEMPLATE_PIPELINE_REFERENCE_FINGERPRINT",
 )
 
 
@@ -52,36 +60,45 @@ def _directory(reader: SnapshotReader, relative: str) -> Path:
 
 
 def _path_admission(reader: SnapshotReader) -> Callable[[Path], None]:
+    """Apply lexical policy inside the no-follow, closing-checked tree walker.
+
+    ``tree_records`` holds and verifies every directory and file it traverses.
+    Re-resolving each path here duplicates that physical traversal for every
+    ancestor of every member. Direct directory/byte and deliverable consumers
+    still use ``public_path``/``read`` with their independent physical checks.
+    """
     roots = frozenset(_public_roots(reader.root)[0])
 
     def admitted(path: Path) -> None:
-        relative = path.relative_to(reader.root).as_posix()
+        relative = _relative_name(path, reader.root)
         if path in roots and path.is_dir():
-            _directory(reader, relative)
+            reader._public_lexical_path(relative + "/.reference-directory-policy")
         else:
-            reader.public_path(relative)
+            reader._public_lexical_path(relative)
 
     return admitted
 
 
 def _canonical_inventory(root: Path) -> tuple[tuple[str, str, str], ...]:
-    """Reuse the exact readiness source exclusions and stable output policy."""
-    roots, excluded = _public_roots(root)
+    """Return the canonical inventory without hashing stable deliverable bodies."""
+    return _observe_reference(root, fingerprint=False)[0]
+
+
+def _observe_reference(root: Path, *, fingerprint: bool) -> tuple[tuple[tuple[str, str, str], ...], str | None]:
+    """Derive the roster and optional fingerprint from the same fresh Source census."""
     reader = SnapshotReader(root)
-    path_admission = _path_admission(reader)
     observed = []
-    for base in roots:
-        for name, kind, digest in tree_records(
-            base,
-            source=True,
-            excluded_roots=excluded,
-            excluded_names=_READINESS_SOURCE_METADATA_NAMES,
-            path_admission=path_admission,
-        ):
+    trees = []
+    for relative_root, tree in _public_source_trees(root, path_admission=_path_admission(reader)):
+        if fingerprint:
+            trees.append((relative_root, tree))
+        base = root / relative_root
+        for name, kind, digest in tree:
             path = base if name == "." else base / name
-            observed.append((path.relative_to(root).as_posix(), kind, digest))
+            observed.append((_relative_name(path, root), kind, digest))
             if len(observed) > MAX_FILES:
                 raise ValueError("canonical public source DATA exceeds its entry bound")
+    deliverables = {}
     for project in PUBLIC_PROJECT_NAMES:
         output = root / "projects" / project / "output"
         if output.exists():
@@ -89,14 +106,22 @@ def _canonical_inventory(root: Path) -> tuple[tuple[str, str, str], ...]:
             if stable.issues:
                 raise ValueError("public reference stable deliverable inventory is unavailable")
             for path in stable.files:
-                path_admission(path)
-                observed.append((path.relative_to(root).as_posix(), "deliverable", ""))
+                relative = _relative_name(path, root)
+                reader.public_path(relative)
+                observed.append((relative, "deliverable", ""))
                 if len(observed) > MAX_FILES:
                     raise ValueError("canonical public reference exceeds its entry bound")
+            if fingerprint:
+                deliverables[project] = _deliverable_fingerprint(root, output, stable.files)
+        elif fingerprint:
+            deliverables[project] = canonical_digest([])
     result = tuple(sorted(observed))
     if len({row[0] for row in result}) != len(result):
         raise ValueError("canonical source DATA repeats an admitted path")
-    return result
+    source_identity = (
+        canonical_digest({"sources": canonical_digest(trees), "deliverables": deliverables}) if fingerprint else None
+    )
+    return result, source_identity
 
 
 @dataclass(frozen=True)
@@ -140,13 +165,9 @@ class PublicReference:
         for relative, expected in self.directories:
             if _identity(_directory(self.reader, relative)) != expected:
                 raise ValueError("public source DATA directory changed after admission")
-        if _canonical_inventory(self.root) != self.records:
+        records = _canonical_inventory(self.root)
+        if records != self.records:
             raise ValueError("complete public source DATA inventory changed after admission")
-        if (
-            RuntimeScope(self.root, "root").source_identity(path_admission=_path_admission(self.reader))
-            != self.source_identity
-        ):
-            raise ValueError("complete public source DATA fingerprint changed after admission")
         if inventory(self.root, self.commit, deadline) != self.git:
             raise ValueError("native committed public source DATA custody changed")
         self.fixtures.verify(deadline)
@@ -185,19 +206,20 @@ def admit_public_reference(
     metadata = tomllib.loads(reader.read("pyproject.toml").content.decode("utf-8"))
     if (
         metadata.get("project", {}).get("name") != "research-project-template"
-        or metadata.get("project", {}).get("version") != "4.0.1"
+        or not isinstance(metadata.get("project", {}).get("version"), str)
+        or re.fullmatch(r"(?:4|5)\.\d+\.\d+", metadata["project"]["version"]) is None
     ):
-        raise ValueError("public reference requires genuine platform 4.0.1 source metadata")
+        raise ValueError("public reference requires genuine platform 4 release source metadata")
     for required in ("uv.lock", ".python-version"):
         reader.read(required)
     implementation = capture_implementation_custody(fresh_pycache_prefix=fresh_pycache_prefix)
     import infrastructure
 
-    if getattr(infrastructure, "__version__", None) != "4.0.1":
-        raise ValueError("public reference requires the actual selected platform 4.0.1 SDK")
-    if RuntimeScope(root, "root").source_identity(path_admission=_path_admission(reader)) != expected_source_identity:
+    if getattr(infrastructure, "__version__", None) != metadata["project"]["version"]:
+        raise ValueError("public reference requires the actual selected SDK to match admitted Source metadata")
+    records, observed_source_identity = _observe_reference(root, fingerprint=True)
+    if observed_source_identity != expected_source_identity:
         raise ValueError("public reference source differs from its external admitted fingerprint")
-    records = _canonical_inventory(root)
     files = {relative for relative, kind, _ in records if kind in {"file", "deliverable"}}
     for project in PUBLIC_PROJECT_NAMES:
         base = root / "projects" / project
@@ -251,12 +273,14 @@ def admit_public_reference(
 def reference_binding(environment: Mapping[str, str] | None = None) -> tuple[Path, str, str] | None:
     """Read all explicit DATA bindings together; never infer a revision from a path."""
     environment = os.environ if environment is None else environment
-    values = [environment.get(key, "") for key in _BINDING_KEYS]
-    if not any(values):
-        return None
-    if not all(isinstance(value, str) and value for value in values):
-        raise ValueError("public reference requires explicit root, commit and fingerprint together")
-    return Path(values[0]), values[1], values[2]
+    for keys in (_BINDING_KEYS, PIPELINE_REFERENCE_KEYS):
+        values = [environment.get(key, "") for key in keys]
+        if not any(values):
+            continue
+        if not all(isinstance(value, str) and value for value in values):
+            raise ValueError("public reference requires explicit root, commit and fingerprint together")
+        return Path(values[0]), values[1], values[2]
+    return None
 
 
-__all__ = ["PublicReference", "admit_public_reference", "reference_binding"]
+__all__ = ["PIPELINE_REFERENCE_KEYS", "PublicReference", "admit_public_reference", "reference_binding"]

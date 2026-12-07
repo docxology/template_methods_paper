@@ -47,7 +47,7 @@ config = OllamaClientConfig(
     default_model="gemma3:4b",
     temperature=0.7,
     max_tokens=2048,
-    system_prompt="You are a research assistant"
+    system_prompt="You are a research assistant",
 )
 
 client = LLMClient(config)
@@ -75,8 +75,8 @@ schema = {
     "properties": {
         "title": {"type": "string"},
         "summary": {"type": "string"},
-        "key_points": {"type": "array", "items": {"type": "string"}}
-    }
+        "key_points": {"type": "array", "items": {"type": "string"}},
+    },
 }
 
 result = client.query_structured("Analyze this research", schema=schema)
@@ -139,6 +139,7 @@ is_running = client.check_connection()
 
 # Basic daemon check
 from infrastructure.llm.utils.ollama import is_ollama_running
+
 print(f"Ollama running: {is_ollama_running()}")
 ```
 
@@ -165,3 +166,12 @@ uv run pytest tests/infra_tests/llm/test_core.py -m requires_ollama -v
 - [AGENTS.md](AGENTS.md) - technical documentation
 - [../README.md](../README.md) - LLM infrastructure overview
 - [../../core/](../../core/) - Core infrastructure utilities
+
+`OllamaClientConfig.request_retries` (or `LLM_REQUEST_RETRIES`) declares extra
+HTTP attempts for blocking and streaming queries. The default remains one;
+zero fails on the first transport failure. Explicit streaming retry arguments
+override this configuration, including the short and long wrappers. Values
+must be non-negative integers. Each attempt retains the selected request
+timeout; callers must fit attempts and backoff within their operation budget.
+Real-model smoke clients choose zero retries, 128 output tokens and a
+4096-token context without extending request or case clocks.

@@ -6,6 +6,7 @@ import argparse
 from dataclasses import asdict
 import math
 import signal
+import threading
 import types
 from importlib import import_module
 from collections.abc import Iterator
@@ -16,9 +17,10 @@ from typing import Any
 
 import pytest
 
+from infrastructure.core.testing.pytest_scratch import external_pytest_scratch
+
 from infrastructure.core.files.project_lock import project_output_lock
 from infrastructure.core.implementation_custody import verify_implementation_custody
-from infrastructure.core.subprocess_policy import SubprocessPolicy, run_with_policy
 from infrastructure.project.public_acceptance_case_observer import RootCaseObserver
 from infrastructure.project.public_acceptance_case_policy import digest
 from infrastructure.project.public_acceptance_evidence import runtime_identity, verify_runtime_execution
@@ -26,15 +28,14 @@ from infrastructure.project.public_acceptance_scope import MissingRootCasePolicy
 from infrastructure.project.public_root_case_admission import lane_blockers
 from infrastructure.project.public_root_case_contract import _artifact, _fresh_prefix, _json
 from infrastructure.project.public_root_lane_coverage import capture, measurement, merge, report
+from infrastructure.project.public_root_lane_diagnostics import CaseDiagnostics
+from infrastructure.project.public_root_lane_execution import execute_chunks
 from infrastructure.project.public_root_lane_contract import (
     CHUNK_SCHEMA,
     LANE_SCHEMA,
-    PROCESS_SCHEMA,
     admission,
     arguments,
-    environment,
     groups,
-    lane_command,
     selection,
     write,
 )
@@ -60,6 +61,79 @@ class LaneObserver(RootCaseObserver):
             raise ValueError("Root case deadline callback is unsupported by the selected test stack")
         self.callback_code, self.handler_code = callback.__code__, handlers[0]
         self.armed_deadlines: dict[str, float] = {}
+        self.timeout_module = module
+        self.thread_callback = getattr(module, "timeout_timer")
+        cancellations = [
+            constant
+            for constant in timer.__code__.co_consts
+            if isinstance(constant, types.CodeType)
+            and constant.co_name == "cancel"
+            and constant.co_freevars == ("timer",)
+        ]
+        if len(cancellations) != 1 or not isinstance(self.thread_callback, types.FunctionType):
+            raise ValueError("Root case thread deadline is unsupported by the selected test stack")
+        self.thread_cancel_code = cancellations[0]
+        self.timer_cancel = threading.Timer.cancel
+        self.timer_join = threading.Thread.join
+        self.armed_thread_timers: dict[str, tuple[threading.Timer, types.FunctionType, object]] = {}
+
+    def _thread_timer(self, item: pytest.Item, settings: object, cancel: object) -> threading.Timer:
+        if (
+            not isinstance(cancel, types.FunctionType)
+            or cancel.__code__ is not self.thread_cancel_code
+            or cancel.__globals__ is not vars(self.timeout_module)
+            or cancel.__closure__ is None
+            or len(cancel.__closure__) != 1
+        ):
+            raise ValueError("Root case thread deadline lacks its actual selected cancellation owner")
+        timer = cancel.__closure__[0].cell_contents
+        if (
+            type(timer) is not threading.Timer
+            or timer.function is not self.thread_callback
+            or not isinstance(timer.args, tuple)
+            or timer.args != (item, settings)
+            or timer.args[0] is not item
+            or timer.args[1] is not settings
+            or timer.kwargs != {}
+            or type(timer.interval) not in (int, float)
+            or timer.interval != getattr(settings, "timeout", None)
+            or not math.isfinite(timer.interval)
+            or timer.interval <= 0
+        ):
+            raise ValueError("Root case thread deadline differs from its actual timer/callback/selection")
+        return timer
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_timeout_cancel_timer(self, item: pytest.Item) -> Iterator[None]:
+        held = self.armed_thread_timers.get(item.nodeid)
+        if held is not None:
+            timer, cancel, settings = held
+            try:
+                if (
+                    getattr(item, "cancel_timeout", None) is not cancel
+                    or self._thread_timer(item, settings, cancel) is not timer
+                    or timer.finished.is_set()
+                    or not timer.is_alive()
+                ):
+                    raise ValueError("Root case thread deadline changed or stopped before actual cancellation")
+            except BaseException:
+                # Refuse the changed item callback without leaving our genuine
+                # held non-daemon timer armed in a failed chunk.
+                self.timer_cancel(timer)
+                remaining = self.armed_deadlines[item.nodeid] - time.monotonic()
+                self.timer_join(timer, timeout=max(0.0, min(1.0, remaining)))
+                raise
+        yield
+        if held is not None:
+            timer, cancel, settings = held
+            if (
+                getattr(item, "cancel_timeout", None) is not cancel
+                or self._thread_timer(item, settings, cancel) is not timer
+                or not timer.finished.is_set()
+                or timer.is_alive()
+            ):
+                raise ValueError("Root case thread deadline did not finish its actual cancellation and join")
+            del self.armed_thread_timers[item.nodeid]
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_timeout_set_timer(self, item: pytest.Item, settings: object) -> Iterator[None]:
@@ -69,11 +143,20 @@ class LaneObserver(RootCaseObserver):
             or type(duration) not in (int, float)
             or not math.isfinite(duration)
             or duration <= 0
-            or method != "signal"
+            or method not in {"signal", "thread"}
         ):
-            raise ValueError("Root case deadline requires a finite positive actual signal timer")
+            raise ValueError("Root case deadline requires a finite positive actual selected timer")
         deadline = time.monotonic() + duration
         yield
+        if method == "thread":
+            cancel = getattr(item, "cancel_timeout", None)
+            timer = self._thread_timer(item, settings, cancel)
+            assert isinstance(cancel, types.FunctionType)
+            if timer.finished.is_set() or not timer.is_alive():
+                raise ValueError("Root case deadline did not arm its actual selected thread timer")
+            self.armed_thread_timers[item.nodeid] = (timer, cancel, settings)
+            self.armed_deadlines[item.nodeid] = deadline
+            return
         handler = signal.getsignal(signal.SIGALRM)
         if (
             not isinstance(handler, types.FunctionType)
@@ -107,7 +190,7 @@ def chunk(root: Path, snapshot_path: Path, expected: str, index: int) -> int:
         raise ValueError("Root lane original specification changed before actual case execution")
     spec, admitted = admission(reader, snapshot)
     selected = selection(admitted, spec["lane"])
-    pieces = groups(selected.nodeids)
+    pieces = groups(selected)
     if not 0 <= index < len(pieces):
         raise ValueError("Root chunk is outside its exact resolved lane")
     directory = root / spec["directory"] / f"chunk-{index:04d}"
@@ -121,6 +204,7 @@ def chunk(root: Path, snapshot_path: Path, expected: str, index: int) -> int:
     code = 1
     coverage_binding = None
     measured = measurement(root)
+    diagnostics = CaseDiagnostics()
     try:
         blockers = lane_blockers(admitted, spec["lane"], spec["mode"])
         if blockers:
@@ -129,26 +213,32 @@ def chunk(root: Path, snapshot_path: Path, expected: str, index: int) -> int:
         argv = arguments(root, directory, pieces[index], spec["test_timeout_seconds"])
         measured.start()
         try:
-            original = int(pytest.main(argv, plugins=[observer]))
+            with external_pytest_scratch(root, token=spec["nonce"]) as scratch:
+                original = int(
+                    pytest.main([*argv, "--basetemp=" + str(scratch / "fixtures")], plugins=[observer, diagnostics])
+                )
         finally:
             measured.stop()
-        if observer.interrupted:
+        if original in (124, 130):
+            code = original
+        elif observer.interrupted:
             code = 130
         elif original != 0:
             code = 124 if observer.timed_out else 1
         else:
+            expected_nodes = set(pieces[index])
             expected_metadata = {
-                case["nodeid"]: case for case in census_receipt["cases"] if case["nodeid"] in pieces[index]
+                case["nodeid"]: case for case in census_receipt["cases"] if case["nodeid"] in expected_nodes
             }
             actual_metadata = {case["nodeid"]: case for case in observer.cases}
             if (
                 actual_metadata != expected_metadata
-                or set(observer.nodeids) != set(pieces[index])
+                or set(observer.nodeids) != expected_nodes
                 or len(observer.nodeids) != len(pieces[index])
                 or observer.collection_errors
                 or observer.collection_skips
                 or observer.deselected
-                or set(observer.reports) != set(pieces[index])
+                or set(observer.reports) != expected_nodes
                 or any(
                     observer.reports[node] != [("setup", "passed"), ("call", "passed"), ("teardown", "passed")]
                     for node in pieces[index]
@@ -177,9 +267,10 @@ def chunk(root: Path, snapshot_path: Path, expected: str, index: int) -> int:
         code, diagnostic = 75, "required Root lane prerequisite is unavailable"
     except KeyboardInterrupt:
         code, diagnostic = 130, "actual Root case execution interrupted"
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError) as error:
+        diagnostics.caught(error)
         code, diagnostic = 1, "actual Root lane source/outcome contract refused"
-    if observer.interrupted:
+    if observer.interrupted and original not in (124, 130):
         code = 130
     write(
         root,
@@ -210,6 +301,7 @@ def chunk(root: Path, snapshot_path: Path, expected: str, index: int) -> int:
             "collection_skips": observer.collection_skips,
             "deselected": observer.deselected,
             "diagnostic": diagnostic,
+            "diagnostics_artifact": diagnostics.retain(root, directory, spec["root_identity"]),
         },
         spec["root_identity"],
     )
@@ -239,75 +331,7 @@ def coordinate(root: Path, snapshot_path: Path, expected: str) -> int:
             if remaining <= 0:
                 raise TimeoutError("lane deadline exhausted before lock acquisition")
             with project_output_lock(root, timeout=remaining):
-                for index, nodes in enumerate(groups(selected.nodeids)):
-                    remaining = math.floor(deadline - time.monotonic())
-                    if remaining < 1:
-                        raise TimeoutError("lane deadline exhausted before actual chunk")
-                    chunk_dir = directory / f"chunk-{index:04d}"
-                    chunk_started = time.monotonic()
-                    command = lane_command(root, snapshot, chunk=index)
-                    observed = run_with_policy(
-                        command,
-                        cwd=root,
-                        env=environment(admitted, selected.id, root, chunk_dir, spec["mode"]),
-                        policy=SubprocessPolicy(
-                            policy_id="root-v2-lane-chunk",
-                            source_path=__name__,
-                            timeout_seconds=remaining,
-                            credential_free=spec["mode"] == "core",
-                        ),
-                    )
-                    receipt_binding = None
-                    try:
-                        held = SnapshotReader(root).read((chunk_dir / "receipt.json").relative_to(root).as_posix())
-                        receipt_binding = {"path": held.relative, "sha256": held.sha256}
-                    except (OSError, ValueError):
-                        pass
-                    process_binding = write(
-                        root,
-                        chunk_dir / "process.json",
-                        {
-                            "schema_version": PROCESS_SCHEMA,
-                            "command": list(command),
-                            "run_id": spec["run_id"],
-                            "nonce": spec["nonce"],
-                            "spec_artifact": {"path": snapshot.relative, "sha256": snapshot.sha256},
-                            "index": index,
-                            "receipt_artifact": receipt_binding,
-                            "returncode": observed.returncode,
-                            "original_returncode": observed.original_returncode,
-                            "timed_out": observed.timed_out,
-                            "custody_refused": observed.custody_refused,
-                            "command_error": observed.command_error,
-                            "remaining_budget_seconds": remaining,
-                            "duration_seconds": time.monotonic() - chunk_started,
-                        },
-                        spec["root_identity"],
-                    )
-                    records.append(
-                        {
-                            "index": index,
-                            "nodes": list(nodes),
-                            "receipt_artifact": receipt_binding,
-                            "process_artifact": process_binding,
-                        }
-                    )
-                    code = (
-                        130
-                        if observed.returncode in (-2, 130)
-                        else 124
-                        if observed.timed_out or observed.returncode == 124
-                        else 75
-                        if observed.returncode == 75
-                        else 0
-                        if observed.returncode == 0
-                        and receipt_binding is not None
-                        and not observed.custody_refused
-                        and not observed.command_error
-                        else 1
-                    )
-                    if code:
-                        break
+                code = execute_chunks(root, snapshot, spec, admitted, selected, started, records)
                 if code == 0:
                     measured = measurement(root)
                     original_bundle = _json(_artifact(reader, spec["census_bundle_artifact"]))

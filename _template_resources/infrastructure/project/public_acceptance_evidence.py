@@ -25,6 +25,10 @@ RUNTIME_SCHEMA = "template-public-runtime-v1"
 CELL_SCHEMA = "template-public-runtime-cell-v2"
 
 
+class MissingAuxiliaryProvider(RuntimeError):
+    """A real check cannot run without its explicitly declared provider."""
+
+
 def evidence_directory(root: Path, directory: Path, *, fresh: bool = False) -> Path:
     """Refuse traversal and symlinks before touching the ignored evidence lane."""
     lexical_root = root.absolute()
@@ -180,6 +184,7 @@ def bootstrap_command(
     command_root: Path | None = None,
     implementation_root: Path | None = None,
     command_audit_roots: tuple[Path, ...] | None = None,
+    fresh_pycache_prefix: Path | None = None,
 ) -> tuple[str, ...]:
     """Use the exact interpreter with isolated startup and explicit trusted source."""
     from infrastructure.core.implementation_custody import bytecode_audit_bootstrap, _format_bytecode_audit_bootstrap
@@ -218,10 +223,33 @@ def bootstrap_command(
         raw = read_bytes_confined(hook.parent, hook, max_bytes=1024 * 1024)
         audit = _format_bytecode_audit_bootstrap(raw, origin / "core/bytecode_audit.py", projected, None)
         root = command_root
-    bootstrap = (
+    cache_header = (
         "import runpy,sys,tempfile\nfrom pathlib import Path\n"
         "with tempfile.TemporaryDirectory(prefix='template-acceptance-bytecode-') as cache:\n"
-        " sys.pycache_prefix=str(Path(cache).resolve())\n"
+    )
+    if fresh_pycache_prefix is not None:
+        if (
+            not isinstance(fresh_pycache_prefix, Path)
+            or not fresh_pycache_prefix.is_absolute()
+            or ".." in fresh_pycache_prefix.parts
+            or str(fresh_pycache_prefix) != os.path.normpath(str(fresh_pycache_prefix))
+        ):
+            raise ValueError("fresh bytecode prefix requires an absolute canonical path")
+        # Generation is also used for portable readback after cleanup. Only the
+        # actual child checks physical freshness; a path string grants no custody.
+        cache_header = (
+            "import runpy,sys,os,stat\nfrom pathlib import Path\n"
+            f"cache={str(fresh_pycache_prefix)!r}\n"
+            "if True:\n"
+            " prefix=Path(cache); metadata=prefix.lstat()\n"
+            " if prefix.resolve(strict=True)!=prefix or not stat.S_ISDIR(metadata.st_mode) "
+            "or metadata.st_uid!=os.getuid() or stat.S_IMODE(metadata.st_mode)!=0o700 "
+            "or any(prefix.iterdir()):\n"
+            "  raise ValueError('fresh bytecode prefix is not an empty private owned directory')\n"
+        )
+    bootstrap = (
+        cache_header
+        + " sys.pycache_prefix=str(Path(cache).resolve())\n"
         + "\n".join(" " + line for line in audit.splitlines())
         + "\n"
         # A wheel-backed caller must keep its admitted implementation when the
@@ -236,7 +264,8 @@ def bootstrap_command(
         + f"   base=Path({str(implementation.parent)!r}).joinpath(*fullname.split('.'))\n"
         + "   package=base/'__init__.py'; ordinary=base.with_suffix('.py')\n"
         + "   selected=package if package.is_file() else ordinary\n"
-        + "   if not selected.is_file(): raise ImportError('selected public SDK member is absent: '+fullname)\n"
+        + "   if not selected.is_file():\n"
+        + "    raise ModuleNotFoundError('selected public SDK member is absent: '+fullname,name=fullname)\n"
         + "   return importlib.util.spec_from_file_location(fullname,selected,\n"
         + "    submodule_search_locations=[str(base)] if selected==package else None)\n"
         + " sys.meta_path.insert(0,_SelectedSDKFinder())\n"
@@ -244,7 +273,10 @@ def bootstrap_command(
         + " sys.path.insert(0,sys.argv.pop(1))\n"
         + " runpy.run_module(sys.argv.pop(1),run_name='__main__')\n"
     )
-    return str(interpreter), "-I", "-c", bootstrap, str(root), module, *args
+    # Suppress writes during .pth/site startup, before the private prefix exists.
+    # The existing audit enables writes only after admitting that fresh prefix.
+    # Combined flags retain the fixed body/tail positions used by payload readers.
+    return str(interpreter), "-IB", "-c", bootstrap, str(root), module, *args
 
 
 def verify_runtime_execution(project: Path, *, root: Path | None = None, scope: str | None = None) -> None:
@@ -311,8 +343,17 @@ def gate_payload(
     status: str,
     details: dict[str, Any],
     blockers: list[dict[str, str]] | None = None,
+    *,
+    repository_root: Path | None = None,
+    stage: str | None = None,
 ) -> dict[str, Any]:
-    """Serialize the source-owned required-profile shape without granting other gates."""
+    """Serialize the source-owned required-profile shape without granting other gates.
+
+    ``stage`` lets a producer that writes many artifacts resolve the shared stage
+    closure once. Omitting it here makes every artifact re-walk the whole
+    implementation tree, which is the same defect as recomputing an expensive
+    closure inside a loop: the cheap argument was available and not passed.
+    """
     payload: dict[str, Any] = {
         "schema_version": ARTIFACT_SCHEMA,
         "gate": requirement.id,
@@ -326,6 +367,12 @@ def gate_payload(
     }
     if requirement.scope != "root":
         payload["deliverables_identity"] = requirement.deliverables_identity
+    if repository_root is not None:
+        from infrastructure.reporting.evidence_class import class_binding
+
+        payload["class_binding"] = class_binding(
+            requirement, repository_root, repository_fingerprint=fingerprint, stage=stage
+        ).to_dict()
     if blockers:
         payload["blockers"] = blockers
     return payload

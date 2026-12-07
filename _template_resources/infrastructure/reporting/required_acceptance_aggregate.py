@@ -4,21 +4,24 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Sequence
 
 from infrastructure.project.public_acceptance_evidence import write_json
-from infrastructure.project.public_root_census_encoding import ENCODING_SCHEMAS, decode
 from infrastructure.core.files.secure_write import atomic_write_bytes_confined
+from infrastructure.project.public_capabilities import CANONICAL_CI_PYTHON_VERSIONS
 from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
 from infrastructure.project.public_hosted_origin import HostedReadbackContext
 from infrastructure.publishing.release_acceptance import RECEIPT_PATH, _checkout_revision
+from infrastructure.reporting.readiness_artifact_graph import artifact_graph_paths
 from infrastructure.reporting.readiness_receipts import SCHEMA_VERSION, source_fingerprint
+from infrastructure.reporting.original_job_outcome import validate_auxiliary_receipt_closure
 from infrastructure.reporting.release_readiness_profile import collect_profile, required_profile
 from infrastructure.reporting.release_readiness_snapshot import ArtifactSnapshot, SnapshotReader
+from infrastructure.reporting.native_cell_selection import union_selection
 from infrastructure.reporting.native_format_joint_source import NativeReaderOperation
 from infrastructure.reporting.required_candidate_transport import (
     RequiredCandidatePackingInputs,
@@ -38,9 +41,9 @@ def root_owned_projection(
     hosts. Policy and combined branch coverage have one fixed Linux 3.14 owner.
     Independent gate validators still require actual original native evidence.
     """
-    targets = {(host, minor) for host in ("darwin", "linux") for minor in ("3.12", "3.13", "3.14")}
+    targets = {(host, minor) for host in ("darwin", "linux") for minor in CANONICAL_CI_PYTHON_VERSIONS}
     if set(values) != targets:
-        raise ValueError("Root aggregate requires all six exact owned targets")
+        raise ValueError("Root aggregate requires all exact supported host/runtime targets")
     root_requirements = [item for item in requirements if item.kind == "root-case"]
     full = {item.id for item in root_requirements} | {"root:case-policy", "root:coverage"}
     projections = []
@@ -63,6 +66,19 @@ def root_owned_projection(
 
 def auxiliary_owned_projection(values: dict[str, dict[str, Any]], requirements: Sequence[Any]) -> list[dict[str, Any]]:
     """Fixed original Linux common/Darwin platform ownership, independent of status."""
+    if "linux" not in values:
+        from infrastructure.project.auxiliary_matrix_plan import matrix_plan, DARWIN_GATES, validate_cell
+
+        plan = matrix_plan(requirements)
+        if set(values) != set(plan) | {"darwin"}:
+            raise ValueError("auxiliary aggregate requires every complete project cell and the Darwin owner")
+        for cell in plan:
+            validate_cell(values[cell], requirements, cell)
+        if set(values["darwin"].get("gates", {})) != DARWIN_GATES:
+            raise ValueError("auxiliary Darwin original changed its mandatory host selection")
+        for value in values.values():
+            validate_auxiliary_receipt_closure(value)
+        return [values[cell] for cell in plan] + [values["darwin"]]
     if set(values) != {"linux", "darwin"}:
         raise ValueError("auxiliary aggregate requires both fixed host owners")
     full = {
@@ -75,6 +91,8 @@ def auxiliary_owned_projection(values: dict[str, dict[str, Any]], requirements: 
         raise ValueError("auxiliary source-owned profile lacks mandatory host/transfer obligations")
     if set(values["linux"].get("gates", {})) != full or set(values["darwin"].get("gates", {})) != macos:
         raise ValueError("auxiliary original owner omitted or invented source-owned gates")
+    for value in values.values():
+        validate_auxiliary_receipt_closure(value)
     return [
         {
             **values["linux"],
@@ -85,44 +103,24 @@ def auxiliary_owned_projection(values: dict[str, dict[str, Any]], requirements: 
 
 
 def _evidence_closure(reader: SnapshotReader, relative: str) -> dict[str, bytes]:
-    """Follow exact public artifact bindings, excluding unrelated readiness outputs."""
-    observed: dict[str, bytes] = {}
+    """Follow the bounded whole-transport graph, preserving exact public bindings."""
+    deadline = reader.operation_deadline
+    if deadline is None and reader.native_operation is not None:
+        deadline = reader.native_operation.deadline
+    if deadline is None:
+        deadline = time.monotonic() + 300
+    paths = artifact_graph_paths(reader.root, relative, reader, deadline=deadline, strict_bindings=True)
+    content = {}
+    from infrastructure.project.public_reference_git import remaining
 
-    def visit(path: str, expected: str | None = None) -> None:
-        held = reader.read(path)
-        if expected is not None and held.sha256 != expected:
-            raise ValueError("bundle artifact differs from its original reference")
-        if not Path(path).is_relative_to("output/readiness"):
-            return  # Source remains in the exact checkout, never overwritten by transfer.
-        if path in observed:
-            return
-        observed[path] = held.content
-        if sum(len(content) for content in observed.values()) > 64 * 1024 * 1024:
-            raise ValueError("complete acceptance exceeds the hosted archive byte ceiling")
-        if path.endswith(".json"):
-            payload = json.loads(held.content)
-            if isinstance(payload, dict) and payload.get("schema_version") in ENCODING_SCHEMAS:
-                payload = decode(payload)
-            walk(payload)
-
-    def walk(value: object) -> None:
-        if isinstance(value, dict):
-            if (
-                set(value) in ({"path", "sha256"}, {"path", "sha256", "width_px", "height_px", "variance"})
-                and isinstance(value.get("path"), str)
-                and isinstance(value.get("sha256"), str)
-            ):
-                visit(value["path"], value["sha256"])
-            if isinstance(value.get("artifact"), str) and isinstance(value.get("artifact_sha256"), str):
-                visit(value["artifact"], value["artifact_sha256"])
-            for item in value.values():
-                walk(item)
-        elif isinstance(value, list):
-            for item in value:
-                walk(item)
-
-    visit(relative)
-    return observed
+    for path in paths:
+        remaining(deadline)
+        content[path] = reader.read(path).content
+    remaining(deadline)
+    if not reader.unchanged():
+        raise ValueError("bundle evidence changed during complete bounded readback")
+    remaining(deadline)
+    return content
 
 
 def stage_passed_bundle(
@@ -217,6 +215,37 @@ def _exact_source(root: Path, revision: str) -> bool:
     return observed.returncode == 0 and not observed.stdout.strip() and _checkout_revision(root) == revision
 
 
+def _require_cell_union(operation: NativeReaderOperation) -> None:
+    """Refuse a join whose collected native census is not the complete roster once.
+
+    The union is the only place that may claim roster completeness. A sharded
+    cell is admissible on its own terms and completeness is never asserted per
+    cell, so a cell that produced nothing cannot be distinguished from a cell
+    that was never run until the cells are joined here.
+
+    Collected scopes come from the native byte census this run genuinely
+    gathered (``operation.originals``); they are never derived from the
+    declaration. A list derived from the declaration would always report a
+    complete union, so this refusal could never fire.
+    """
+    collected_cells = tuple((scope,) for scope in sorted(operation.originals))
+    if union_selection(collected_cells):
+        return
+    collected = sorted(scope for cell in collected_cells for scope in cell)
+    missing = sorted(set(PUBLIC_PROJECT_NAMES) - set(collected))
+    undeclared = sorted(set(collected) - set(PUBLIC_PROJECT_NAMES))
+    detail = "; missing: " + (", ".join(missing) if missing else "none")
+    if undeclared:
+        detail += "; undeclared: " + ", ".join(undeclared)
+    raise ValueError(
+        "native cell union is incomplete (collected: "
+        + (", ".join(collected) if collected else "none")
+        + detail
+        + f"); the audit is written at {AUDIT_PATH} and no canonical receipt was written at {RECEIPT_PATH}; "
+        "re-running requires a fresh root"
+    )
+
+
 def merge_receipts(
     values: Sequence[dict[str, Any]], *, revision: str, fingerprint: str, version: str, required: set[str]
 ) -> dict[str, Any]:
@@ -225,6 +254,8 @@ def merge_receipts(
         raise ValueError("aggregate needs the exact Git revision")
     gates: dict[str, Any] = {}
     for value in values:
+        if "auxiliary_workers" in value or "deadline_exhausted" in value:
+            validate_auxiliary_receipt_closure(value)
         if (
             value.get("schema_version") != SCHEMA_VERSION
             or value.get("platform_version") != version
@@ -323,6 +354,11 @@ def produce_aggregate(
         if hosted_origin.head_sha != revision:
             raise ValueError("hosted aggregate context differs from exact source SHA")
         payload["hosted_origin_artifact"] = hosted_origin.manifest_binding
+        from infrastructure.project.auxiliary_matrix_hosted import AuxiliaryMatrixHostedContext
+
+        if type(hosted_origin) is not AuxiliaryMatrixHostedContext:
+            raise ValueError("hosted aggregate requires freshly authenticated auxiliary project originals")
+        payload["auxiliary_matrix_artifact"] = dict(hosted_origin.matrix_original.binding)
     payload["original_receipts"] = [
         {"path": relative, "sha256": reader.read(relative).sha256} for relative in sorted(paths)
     ]
@@ -336,6 +372,16 @@ def produce_aggregate(
     state = evidence.candidate_state
     if faults or not reader.unchanged() or not checked_reader.unchanged() or source_fingerprint(root) != fingerprint:
         state = "fail"
+    if candidate_packing is not None:
+        # The join is the one path that may claim the roster, so the union
+        # assertion lives here rather than inside the state decision: a union
+        # failure and a profile failure name different things. The audit is
+        # already written above and no canonical receipt exists yet, and the
+        # refusal says so, because a same-root re-run would otherwise report an
+        # evidence collision instead of the cells that are missing.
+        if not isinstance(native_operation, NativeReaderOperation):
+            raise ValueError("candidate packing requires the held native reader")
+        _require_cell_union(native_operation)
     canonical = None
     result: dict[str, Any] = {}
     if state == "pass":

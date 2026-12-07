@@ -13,7 +13,7 @@ from PIL import Image
 from infrastructure.project.native_format_library_custody import validate_native_library_custody
 from infrastructure.reporting.native_format_acceptance_checks import parse_native_bytes, _read_pdf_rasters
 from infrastructure.reporting.native_format_acceptance_contracts import native_deadline_guard
-from infrastructure.reporting.native_format_acceptance_validation import _file, _raster, _tool
+from infrastructure.reporting.native_format_acceptance_evidence import _file, _raster, _tool
 from infrastructure.reporting.native_format_portable_custody import validate_executable_observation
 from infrastructure.reporting.native_newspaper_source import NewspaperReference, _fonts, _glyphs, _texts
 from infrastructure.reporting.native_pdf_stream_bounds import preflight_pdf_streams
@@ -68,6 +68,14 @@ def validate_print_witness(
     """
     deadline = time.monotonic() + 180 if deadline is None else deadline
     with native_deadline_guard(deadline):
+        from infrastructure.reporting.native_auxiliary_print_custody import (
+            AuxiliaryPrintProducerOperation,
+            AuxiliaryPrintReaderOperation,
+        )
+
+        control = reader.native_control_operation
+        if type(control) in (AuxiliaryPrintProducerOperation, AuxiliaryPrintReaderOperation):
+            control.validate_witness(binding, reader)
         record = _file(binding, reader)
         raw = record.json_object()
         names = {
@@ -112,7 +120,7 @@ def validate_print_witness(
             not isinstance(runtime, dict)
             or runtime.get("missing") != []
             or runtime.get("implementation") != "CPython"
-            or runtime.get("python_version") not in {"3.12", "3.13", "3.14"}
+            or runtime.get("python_version") not in {"3.14", "3.15"}
             or runtime.get("executable") != expected_runtime.get("executable")
             or runtime.get("python_full_version") != expected_runtime.get("python_version")
         ):
@@ -194,6 +202,8 @@ def validate_print_witness(
                 )
         if not reader.unchanged():
             raise ValueError("native print source/evidence changed during independent readback")
+        if type(control) in (AuxiliaryPrintProducerOperation, AuxiliaryPrintReaderOperation):
+            control.verify()
 
 
 def _admit_raster(

@@ -8,8 +8,10 @@ admission. The selected installed controller must independently admit those.
 from __future__ import annotations
 
 import hashlib
+import re
 import stat
 import types
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,11 +23,7 @@ from infrastructure.project.installed_acceptance_artifacts import AdmittedWheel,
 from infrastructure.project.installed_acceptance_runtime import freeze_locked_metadata, install_admitted_wheels
 from infrastructure.project.public_acceptance_scope import RuntimeScope
 from infrastructure.project.public_reference import _canonical_inventory
-from infrastructure.project.public_reference_git import (
-    GitReference,
-    inventory,
-    remaining,
-)
+from infrastructure.project.public_reference_git import GitReference, inventory, remaining
 from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
 from infrastructure.project.public_source_body_admission import (
     FixtureAdmission,
@@ -40,6 +38,7 @@ from infrastructure.reporting.release_readiness_snapshot import (
     json_object_from_bytes,
 )
 from infrastructure.reporting.native_tool_process import run_native_tool_process
+from infrastructure.reporting.native_preparation_progress import export_timing_progress
 
 SCHEMA = "template-native-prepared-installed-runtime-v1"
 MAX_WHEEL = 64 * 1024 * 1024
@@ -50,6 +49,38 @@ _LOCATION_PROBE = (
     "'version':importlib.metadata.version('research-project-template'),"
     "'executable':sys.executable,'release':list(sys.version_info)}))"
 )
+
+
+def native_runtime_export_command(
+    uv: Path, metadata_root: Path, requirements: Path, *, python: Path
+) -> tuple[str, ...]:
+    """Export locked native execution requirements for the nominated interpreter."""
+    return (
+        str(uv),
+        "export",
+        "--directory",
+        str(metadata_root),
+        "--python",
+        str(python),
+        "--locked",
+        "--offline",
+        "--group",
+        "public-exemplars",
+        "--group",
+        "active-inference",
+        "--group",
+        "rendering",
+        "--group",
+        "rendering-pptx",
+        "--no-emit-package",
+        "desloppify",
+        "--no-emit-project",
+        "--no-emit-local",
+        "--no-header",
+        "--no-annotate",
+        "--output-file",
+        str(requirements),
+    )
 
 
 class NativePreparationFailure(RuntimeError):
@@ -211,7 +242,7 @@ def prepare_native_installed_runtime(
     env: dict[str, str],
     scopes: tuple[str, ...] = PUBLIC_PROJECT_NAMES,
 ) -> NativePreparedRuntime:
-    """Build exact4.0.1 plus actual public provider wheels, then offline install.
+    """Build the exact Source SDK plus actual public provider wheels, then offline install.
 
     The outer Source harness nominates both real full-Git roots, exact commit,
     Source fingerprint and already-live clock. This function never computes and
@@ -241,8 +272,12 @@ def prepare_native_installed_runtime(
     if faults:
         raise ValueError("native preparation requires the complete valid source-owned release profile")
     lookup = {row.scope: row for row in rows if row.kind == "installed"}
-    if lookup["root"].version != "4.0.1" or lookup["root"].package != "research-project-template":
-        raise ValueError("native preparation requires genuine intended Source4.0.1 metadata")
+    expected_version = lookup["root"].version
+    if (
+        re.fullmatch(r"(?:4|5)\.\d+\.\d+", expected_version) is None
+        or lookup["root"].package != "research-project-template"
+    ):
+        raise ValueError("native preparation requires genuine intended platform 4 Source metadata")
     source_files, source_fixtures = admit_source_bodies(
         source_root, reader, reference, _canonical_inventory(source_root), deadline
     )
@@ -304,6 +339,7 @@ def prepare_native_installed_runtime(
         cell.mkdir(mode=0o700)
         cell_evidence = evidence / f"scope-{ordinal:03d}"
         cell_evidence.mkdir(mode=0o700)
+        export_timing_progress("begin", ordinal, scope, deadline)
         source, _ = prepare_export(
             current_root,
             lookup[scope],
@@ -311,6 +347,7 @@ def prepare_native_installed_runtime(
             current_root / "output/readiness" / f"native-preparation-{scratch.name}" / f"scope-{ordinal:03d}",
             deadline_monotonic=deadline,
         )
+        export_timing_progress("end", ordinal, scope, deadline)
         wheel_dir = cell / "wheels"
         run(
             (
@@ -340,36 +377,33 @@ def prepare_native_installed_runtime(
             actual[0].name,
             reader=reader,
         )
+    runtime = scratch / "native-environment"
+    run(
+        (str(uv), "venv", "--no-project", "--no-python-downloads", "--python", str(python), str(runtime)),
+        "runtime-venv",
+    )
+    installed_python = runtime / "bin/python"
     runtime_requirements = scratch / "runtime-requirements.txt"
     run(
-        (
-            str(uv),
-            "export",
-            "--directory",
-            str(metadata.root),
-            "--locked",
-            "--offline",
-            "--no-default-groups",
-            "--group",
-            "public-exemplars",
-            "--group",
-            "rendering",
-            "--group",
-            "rendering-pptx",
-            "--no-emit-project",
-            "--no-emit-local",
-            "--no-header",
-            "--no-annotate",
-            "--output-file",
-            str(runtime_requirements),
-        ),
+        native_runtime_export_command(uv, metadata.root, runtime_requirements, python=installed_python),
         "runtime-lock",
     )
-    normalize_locked_dependency_export(metadata.root, runtime_requirements)
+    # The nominated consumer can differ from the interpreter running this owner.
+    interpreter = run(
+        (
+            str(installed_python),
+            "-I",
+            "-c",
+            "import json,sys;print(json.dumps({'minor':f'{sys.version_info.major}.{sys.version_info.minor}'}))",
+        ),
+        "runtime-interpreter",
+    )
+    minor = json_object_from_bytes(interpreter["stdout"].encode())["minor"]
+    normalize_locked_dependency_export(metadata.root, runtime_requirements, minor=minor)
     if not metadata.unchanged():
         raise ValueError("native preparation locked Source changed during dependency export normalization")
-    # This runtime observes native formats with the Root SDK. It is not the
-    # independent installed/export/runtime project matrix. Keep every project
+    # Current native replay executes full suites using its Root-locked execution profile.
+    # This is not the independent installed/export/runtime project matrix. Keep every project
     # wheel frozen as Source DATA; install only the actual Source-declared
     # namespaced local providers required by native callers. Never combine the
     # independent project's third-party lock pins or resolve a precedence.
@@ -381,12 +415,6 @@ def prepare_native_installed_runtime(
             if provider != "root"
         )
     )
-    runtime = scratch / "native-environment"
-    run(
-        (str(uv), "venv", "--no-project", "--no-python-downloads", "--python", str(python), str(runtime)),
-        "runtime-venv",
-    )
-    installed_python = runtime / "bin/python"
     run(
         (
             str(uv),
@@ -421,7 +449,7 @@ def prepare_native_installed_runtime(
         preserve_python=True,
     )
     observed = json_object_from_bytes(location["stdout"].encode())
-    if observed["version"] != "4.0.1" or observed["executable"] != str(installed_python):
+    if observed["version"] != expected_version or observed["executable"] != str(installed_python):
         raise ValueError("prepared Python selected another distribution/launcher")
     sdk = Path(observed["sdk"]).parent
     site = Path(observed["site"])
@@ -467,6 +495,9 @@ def format_prepared_implementation_capture(
     expected_hook = prepared.core_wheel.members["infrastructure/core/bytecode_audit.py"]
     if hashlib.sha256(hook).hexdigest() != expected_hook:
         raise ValueError("implementation capture hook differs from Source-admitted wheel")
+    expected_version = tomllib.loads(source_file_bytes(prepared.source_root / "pyproject.toml").decode("utf-8"))[
+        "project"
+    ]["version"]
     audit = _format_bytecode_audit_bootstrap(
         hook, prepared.sdk_package_root / "core/bytecode_audit.py", (prepared.sdk_package_root,), prefix
     )
@@ -479,8 +510,8 @@ def format_prepared_implementation_capture(
         "capture_implementation_custody,verify_implementation_custody\n"
         "from infrastructure.core.files.secure_write import atomic_write_bytes_confined\n"
         "value=capture_implementation_custody(fresh_pycache_prefix=Path(sys.pycache_prefix))\n"
-        "if value['binding_kind']!='installed-distribution' or value['distribution']['version']!='4.0.1':"
-        "raise ValueError('actual installed4.0.1 required')\n"
+        f"if value['binding_kind']!='installed-distribution' or value['distribution']['version']!={expected_version!r}:"
+        "raise ValueError('actual installed SDK must match Source version')\n"
         f"atomic_write_bytes_confined(Path({str(prepared.scratch)!r}),Path({str(destination)!r}),(json.dumps(value,sort_keys=True,separators=(',',':'))+'\\n').encode(),mode=0o600)\n"
         "verify_implementation_custody(value,fresh_pycache_prefix=Path(sys.pycache_prefix))\n"
     )

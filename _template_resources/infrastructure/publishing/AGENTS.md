@@ -1,5 +1,27 @@
 # Publishing Module
 
+The coordinated publication refresh v4 plan regenerates all 25 canonical public
+projects. For Pitch, Autoresearch, Code and Search it first runs canonical Stage 02
+in the same prepared provider wave. A failed analysis stops that project's
+refresh. Source-bound input and producer hashes preserve custody. Generated
+ownership comes from tracked output and sheaf paths and verified artifact
+manifest transitions. Rebind-only routes all 25 projects through strict
+unchanged-output revalidation without analysis or rendering.
+
+The hosted controller runs plan, locked preparation, generation, candidate,
+strict verification and capture in one `run` payload under the existing fresh
+unprivileged Linux execution account. Its original Git preflight precedes the phase
+chain and is not repeated after the disposable candidate commit. The strict
+same-owner process census, guardian, deadlines and exit predicates are unchanged.
+Generation permits exactly one worker because concurrent producers under the
+same execution account interfere with each other's final process census. Both
+`run` and `generate` reject other worker counts before any phase or producer;
+the CLI and hosted workflow default to `1`. Provider ordering is unchanged.
+Evidence is created in the account's existing caller-readable artifact directory
+outside Source; only the final successful payload admits a review upload.
+Original diagnostics remain available after a failed phase. Inputs are explicit
+CLI arguments; the account's runtime environment allowlist is unchanged.
+
 ## Purpose
 
 The Publishing module provides tools for academic publishing workflows. It enables DOI management, citation generation in multiple formats, publication metadata extraction, and automated publishing to major academic platforms (Zenodo, arXiv, GitHub) as well as package distribution (PyPI), static-site hosting, and long-horizon multi-target archival.
@@ -20,7 +42,10 @@ The Publishing module provides tools for academic publishing workflows. It enabl
 | `release/release_workflow.py` | Unified GitHub + Zenodo + DOI + re-render orchestration |
 | `release/release_workflow_zenodo.py` | Reserve-first DOI phase + `publish_zenodo_for_release` (leaf of release workflow) |
 | `root_release_contract.py` | Fail-closed root tag/package/changelog identity gate; exemplar releases stay on standalone repositories |
+| `publication_refresh.py`, `publication_refresh_custody.py`, `release_provider_graph.py` | Exact-Source artifact-only publication-copy refresh, current provider scheduling, confined disposable candidate and both original strict committed-tree gates; see [operator guide](https://github.com/docxology/template/blob/main/docs/maintenance/publication-refresh.md). |
+| `release_plan.py`, `release_plan_transaction.py` | Exact-input coordinated Root patch/minor plan, locked SDK/manuscript bindings and retained compensating rollback; stale inputs or foreign edits refuse application. Planning and application grant no publication authority. |
 | `release_acceptance.py` | Root 4+ hosted handoff admission: exact same-repository run/revision, bounded public evidence archive, aggregate receipt hash, and complete source-owned candidate profile |
+| `composed_receipt.py` | `validate_composed_receipt` reads a bounded per-class acceptance receipt, requires the complete current profile at the actual Git revision, and checks each producer declaration, artifact hash and class closure. Hosted-only classes require authenticated origin-read capability; origin state distinguishes `observed` from unresolved `declared` metadata, and a resolved failed, incomplete or wrong-revision run refuses. Admission rechecks source/artifact currency and performs no publication. |
 | `deposit_filename.py` | `build_deposit_filename`, `DepositPublishContext`, `deposit_context_from_config` — metadata-driven Zenodo/GitHub upload basename |
 | `publication_ledger.py` | Append-only release ledger for transmission bookends |
 | `release/release_pairing.py` | Structural GitHub ↔ Zenodo pairing validation |
@@ -41,9 +66,9 @@ The Publishing module provides tools for academic publishing workflows. It enabl
 | `credential_check.py` | `PROBES`, `run_probe`, `check_all`, `format_results` — read-only, non-destructive verification that publishing credentials authenticate |
 | `upload_runner.py` | `UploadTargets`, `CORE_UPLOADERS`, `OPTIONAL_UPLOADERS`, `select_jobs`, `run_uploads` — reusable multi-platform upload dispatch (dry-run by default; per-platform failure never aborts the batch) |
 | `metadata/metadata_export.py` | `build_citation_cff`, `build_codemeta` / `build_codemeta_json`, `build_zenodo` / `build_zenodo_json`, `write_metadata_files`, `write_metadata_for_config_path` — generate `CITATION.cff`, `codemeta.json`, and `.zenodo.json` from a parsed `manuscript/config.yaml`, with `paper` fields taking precedence and a complete `book`-schema fallback (optional `released_date` for byte-stable output) |
-| `standalone_mirror.py` | `sync_exemplar`, `populate_mirror_tree`, `tracked_relative_paths`, `declared_repository` — mirror a roster-admitted public exemplar with retained publication evidence and explicit reviewed source removals; tracked public project/resource providers are materialized through confined reads |
-| `standalone_install_projection.py`, `standalone_install_lock.py` | Opt-in versioned standalone installation projection and independent reconstruction: exact schema-2 originals stay separate from Git-pinned installation fields; see [`standalone-install-projection.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/guides/standalone-install-projection.md) |
-| `publication_tree.py` | Destination-bound ownership, exact reviewed removal plans, retained quarantine and no-clobber rollback. Managed export parity is separate from preserved publication evidence and whole-tree parity; see [`publication-removals.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/guides/publication-removals.md) |
+| `standalone_mirror.py` | `sync_exemplar`, `populate_mirror_tree` — mirror a roster-admitted public exemplar with retained publication evidence and explicit reviewed source removals; tracked public project/resource providers are materialized through confined reads. Source/provider admission (`clean_source_revision`, `declared_repository`, `tracked_relative_paths`, committed-inventory verification) is `_standalone_mirror_source.py`; committed-export/receipt parity (`_assert_source_current`, `validate_publication_commit`) is `_standalone_mirror_verify.py` |
+| `standalone_install_projection.py`, `standalone_install_lock.py` | Opt-in versioned standalone installation projection and independent reconstruction: exact schema-2 originals stay separate from Git-pinned installation fields; see [`standalone-install-projection.md`](https://github.com/docxology/template/blob/main/docs/guides/standalone-install-projection.md) |
+| `publication_tree.py` | Destination-bound ownership, exact reviewed removal plans, retained quarantine and no-clobber rollback. Managed export parity is separate from preserved publication evidence and whole-tree parity; see [`publication-removals.md`](https://github.com/docxology/template/blob/main/docs/guides/publication-removals.md) |
 | `metadata/metadata_export_cli.py` | `main` — `metadata-export` CLI writing the citation/archival metadata files for a project (`python -m infrastructure.publishing.metadata.metadata_export_cli metadata-export --project <name>`) |
 | `infrastructure/metadata/metadata_package.py` | Shared metadata package builder; publishing consumers import this canonical rendering-safe leaf directly |
 | `metadata/metadata_stage.py` | `run_metadata_package` — thin stage orchestrator: resolve project, load config, build ebook metadata, write the package into `output/metadata/` |
@@ -103,12 +128,13 @@ Both are resolved automatically from `os.environ` when `config.token` is `None`.
 ```python
 from infrastructure.publishing.pypi import PyPIAdapter, PyPIConfig
 
-adapter = PyPIAdapter(PyPIConfig(test=True))         # reads TESTPYPI_TOKEN
-result  = adapter.publish(Path("."), dry_run=False)  # real upload
-print(result.url)                                    # https://test.pypi.org/project/.../
+adapter = PyPIAdapter(PyPIConfig(test=True))  # reads TESTPYPI_TOKEN
+result = adapter.publish(Path("."), dry_run=False)  # real upload
+print(result.url)  # https://test.pypi.org/project/.../
 
 # Equivalent canonical sandbox one-liner
 from infrastructure.publishing.pypi import run_pypi_release
+
 result = run_pypi_release(Path("."), test=True, dry_run=False)
 ```
 
@@ -129,14 +155,14 @@ result = run_pypi_release(Path("."), test=True, dry_run=False)
 ```python
 from infrastructure.publishing.static_site import SiteDeployConfig, SiteHosting, get_adapter
 
-config  = SiteDeployConfig(
+config = SiteDeployConfig(
     hosting=SiteHosting.GITHUB_PAGES,
     site_dir="output/docs",
     repo="owner/repo",
     branch="gh-pages",
 )
-adapter = get_adapter(config)         # returns GitHubPagesAdapter
-result  = adapter.deploy(dry_run=True)
+adapter = get_adapter(config)  # returns GitHubPagesAdapter
+result = adapter.deploy(dry_run=True)
 print(result.status, result.url)
 ```
 
@@ -194,10 +220,10 @@ Prefer importing from the subpackage (`infrastructure.publishing.archival`) for 
 from infrastructure.publishing.registry import get_platform, list_platforms, PublishingTier
 
 info = get_platform("pypi")
-print(info.env_vars)       # ('PYPI_TOKEN', 'TESTPYPI_TOKEN')
+print(info.env_vars)  # ('PYPI_TOKEN', 'TESTPYPI_TOKEN')
 
 static = list_platforms(tag="static_site")
-print([p.name for p in static])   # ['github_pages', 'cloudflare_pages', 'netlify']
+print([p.name for p in static])  # ['github_pages', 'cloudflare_pages', 'netlify']
 
 first_class = list_platforms(tier=PublishingTier.FIRST_CLASS)
 ```
@@ -295,7 +321,7 @@ targets = UploadTargets(
     github_repo="owner/template_gold_refinement",
     osf_title="Gold Refinement",
 )
-run = run_uploads(targets, jobs=select_jobs(), commit=False)   # dry-run core uploaders
+run = run_uploads(targets, jobs=select_jobs(), commit=False)  # dry-run core uploaders
 print(run.mode, run.ok, run.results)
 ```
 
@@ -386,7 +412,7 @@ from infrastructure.publishing import (
 
 result = publish_to_zenodo(metadata, files, access_token)
 assert isinstance(result.doi, str)
-arxiv_package = prepare_arxiv_submission(Path("output/"), metadata)
+arxiv_package = prepare_arxiv_submission(Path("output/"))
 url = create_github_release("v1.0", "Release 1.0", "Notes", files, token, "owner/repo")
 ```
 
@@ -395,12 +421,13 @@ url = create_github_release("v1.0", "Release 1.0", "Notes", files, token, "owner
 ```python
 from infrastructure.publishing.pypi import PyPIAdapter, PyPIConfig
 
-adapter = PyPIAdapter(PyPIConfig(test=True))           # reads TESTPYPI_TOKEN
-result  = adapter.publish(Path("."), dry_run=False)    # real TestPyPI upload
+adapter = PyPIAdapter(PyPIConfig(test=True))  # reads TESTPYPI_TOKEN
+result = adapter.publish(Path("."), dry_run=False)  # real TestPyPI upload
 print(result.url)
 
 # Canonical sandbox one-liner
 from infrastructure.publishing.pypi import run_pypi_release
+
 result = run_pypi_release(Path("."), test=True, dry_run=False)
 ```
 
@@ -408,10 +435,12 @@ result = run_pypi_release(Path("."), test=True, dry_run=False)
 
 ```python
 from infrastructure.publishing.static_site import (
-    SiteDeployConfig, SiteHosting, get_adapter,
+    SiteDeployConfig,
+    SiteHosting,
+    get_adapter,
 )
 
-config  = SiteDeployConfig(
+config = SiteDeployConfig(
     hosting=SiteHosting.CLOUDFLARE_PAGES,
     site_dir="output/docs",
     site_id="my-docs",  # Cloudflare project name / Netlify site ID
@@ -543,7 +572,7 @@ uv run python scripts/publish/publish_project_release.py \
   --production
 ```
 
-Environment: `GITHUB_TOKEN`, `GITHUB_REPO`, `ZENODO_SANDBOX_TOKEN` (sandbox) or `ZENODO_PROD_TOKEN` / `ZENODO_TOKEN` (production). Metadata is read from `projects/{name}/manuscript/config.yaml` and `00_abstract.md`. The default workflow publishes to **Zenodo first**, patches the live deposition description with the minted DOI (best-effort via `patch_deposition_description`), then creates the GitHub release (body includes DOI, Zenodo URL, GitHub URL, version, and PDF hash), writes `publication.doi`, and re-renders locally. With `--reserve-doi-first`, the workflow creates a Zenodo draft, reserves the version DOI, writes the concept DOI to `publication.doi` and the version DOI to `publication.version_doi`, re-renders first, uploads the DOI-bearing PDF to that draft, publishes, and only then creates the GitHub release. Deposit descriptions use plaintext normalization (`abstract_plaintext.py`); see [`docs/guides/publishing-guide.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/guides/publishing-guide.md).
+Environment: `GITHUB_TOKEN`, `GITHUB_REPO`, `ZENODO_SANDBOX_TOKEN` (sandbox) or `ZENODO_PROD_TOKEN` / `ZENODO_TOKEN` (production). Metadata is read from `projects/{name}/manuscript/config.yaml` and `00_abstract.md`. The default workflow publishes to **Zenodo first**, patches the live deposition description with the minted DOI (best-effort via `patch_deposition_description`), then creates the GitHub release (body includes DOI, Zenodo URL, GitHub URL, version, and PDF hash), writes `publication.doi`, and re-renders locally. With `--reserve-doi-first`, the workflow creates a Zenodo draft, reserves the version DOI, writes the concept DOI to `publication.doi` and the version DOI to `publication.version_doi`, re-renders first, uploads the DOI-bearing PDF to that draft, publishes, and only then creates the GitHub release. Deposit descriptions use plaintext normalization (`abstract_plaintext.py`); see [`docs/guides/publishing-guide.md`](https://github.com/docxology/template/blob/main/docs/guides/publishing-guide.md).
 
 `publish_to_zenodo` and `publish_new_version_to_zenodo` return `PublishResult(doi, deposition_id)` from `infrastructure.publishing.zenodo.models`.
 
@@ -554,6 +583,8 @@ from infrastructure.publishing.zenodo import ZenodoClient, ZenodoConfig
 ```
 
 ## Testing
+
+Run these tests from the root of a Template checkout.
 
 ```bash
 uv run pytest tests/infra_tests/publishing/

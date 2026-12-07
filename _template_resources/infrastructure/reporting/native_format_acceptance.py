@@ -15,6 +15,7 @@ from typing import Any, Sequence
 
 from infrastructure.core.files.secure_write import atomic_write_bytes_confined
 from infrastructure.core.implementation_custody import source_file_bytes
+from infrastructure.reporting.native_cell_selection import cell_selection
 from infrastructure.reporting.native_format_acceptance_results import (
     _executed_failure_exit as _executed_failure_exit,
     _executed_failure_result as _original_executed_failure_result,
@@ -40,7 +41,6 @@ from infrastructure.reporting.native_format_joint_source import (
     JOINT_SCHEMA,
     NativeSDKSelection,
     admit_native_source_operation,
-    admitted_native_providers,
     source_environment,
     worker_arguments,
 )
@@ -72,8 +72,11 @@ from infrastructure.reporting.release_readiness_profile import Requirement
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
 
 
-from infrastructure.reporting.native_full_worker_pdfium import NativePDFiumSelection, admit_full_worker_pdfium_provider
+from infrastructure.reporting.native_full_worker_pdfium import NativePDFiumSelection, admit_full_worker_pdfium_providers
+from infrastructure.reporting.native_project_provider_batch import admitted_native_provider_batch
+from infrastructure.reporting.native_original_progress import _preflight_phase, original_cell_progress
 from infrastructure.reporting.native_hosted_original_producer import NativeHostedTransportRequest
+from infrastructure.reporting.native_preflight_budget import WORKER_RETENTION_RESERVE_SECONDS
 
 
 def _executed_failure_result(state: dict[str, Any], error: BaseException) -> dict[str, Any]:
@@ -137,6 +140,11 @@ def _run_native_format_acceptance(
         or any(scope not in PUBLIC_PROJECT_NAMES for scope in selected)
     ):
         raise ValueError("native acceptance requires unique canonical public project names")
+    # A run is either the complete roster or exactly one declared cell. Anything
+    # else is a mis-scoped matrix expansion and must refuse before any work, so a
+    # partial selection can never proceed while looking like a cell.
+    if selected != PUBLIC_PROJECT_NAMES and not cell_selection(selected):
+        raise ValueError("native acceptance selection must be the complete roster or exactly one declared cell")
     if (epubcheck_jar is None) != (java_executable is None):
         raise ValueError("native EPUB tools require both the reviewed JAR and actual Java executable")
     for tool in (epubcheck_jar, java_executable):
@@ -146,9 +154,11 @@ def _run_native_format_acceptance(
     deadline = _state["deadline"]
     if sdk_selection is None:
         raise ProjectionSourceUnsupported("native producer requires an externally admitted selected SDK input")
+    _preflight_phase("source-admission-begin", deadline)
     source_context = admit_native_source_operation(
         root, sdk_selection, run_id=run_id, deadline=deadline, environment=os.environ
     )
+    _preflight_phase("source-admission-end", deadline)
     from infrastructure.reporting.native_tool_producer import native_producer_operation
     from infrastructure.reporting.native_format_current_orchestration import (
         finish_native_format_acceptance,
@@ -258,6 +268,7 @@ def _run_admitted_native_format_acceptance(
         source_mermaid_runtime_operation,
     )
 
+    _preflight_phase("mermaid-begin", deadline)
     runtime_directory = directory / "mermaid-controller-runtime"
     create_private_native_directory(root, runtime_directory)
     _state["executed"] = True
@@ -268,6 +279,7 @@ def _run_admitted_native_format_acceptance(
         directory=runtime_directory,
         env=native_environment(root, Path(sys.executable), directory),
     )
+    _preflight_phase("mermaid-end", deadline)
     with source_mermaid_runtime_operation(runtime, source=source_context, deadline=deadline):
         _run_original_native_cells(
             root,
@@ -323,38 +335,34 @@ def _run_original_native_cells(
         raise ProjectionSourceUnsupported(
             "native original requires independent PDFium site and Source wheel nomination"
         )
+    # The supervised worker owns an earlier clock than the surrounding
+    # evidence operation. The tail lets its watcher reap the worker, finish the
+    # guardian and retain process.json before the preflight deadline.
+    worker_deadline = deadline - WORKER_RETENTION_RESERVE_SECONDS
     office_fonts = observe_office_font_nominations(office_font_files, deadline=deadline)
     office_reader_selection = NativeOfficeReaderSelection(runtime.selection, office_font_files)
     # Admit every provider before the first reader imports a PDFium namespace.
     # Scope factories intentionally refuse post-import admission. Reusing a held
     # pre-import capability keeps subsequent cells inside that original boundary.
-    prepared_providers = {
-        scope: admitted_native_providers(
-            source_context, scope, provider_wheels or {}, Path(sys.executable), deadline=deadline
-        )
-        for scope in selected
-    }
-    prepared_pdfium = {
-        scope: admit_full_worker_pdfium_provider(pdfium_selection, source_context, scope=scope, deadline=deadline)
-        for scope in selected
-    }
-    from infrastructure.reporting.native_office_diagram_runtime import admit_pdfium_runtime
+    _preflight_phase("providers-begin", deadline)
+    prepared_providers = admitted_native_provider_batch(
+        source_context, selected, provider_wheels or {}, Path(sys.executable), deadline=deadline
+    )
+    selections = tuple((scope, pdfium_selection) for scope in selected)
+    prepared_pdfium = admit_full_worker_pdfium_providers(source_context, selections, deadline=deadline)
+    from infrastructure.reporting.native_office_diagram_runtime import admit_pdfium_runtimes
 
-    # Keep actual pre-import absence and SDK/audit ownership for every reader
-    # scope. A later cell must reuse this genuine admission, never create a
-    # post-import substitute or repeat an absence assertion from receipt DATA.
-    prepared_reader_runtimes = {
-        scope: admit_pdfium_runtime(
-            source_context, scope=scope, site=provider.selection.site, wheel=provider.selection.wheel, deadline=deadline
-        )
-        for scope, provider in prepared_pdfium.items()
-    }
+    # Every scope holds its own genuine preimport admission. The complete fixed
+    # selection closes Source custody before any provider capability escapes.
+    prepared_reader_runtimes = admit_pdfium_runtimes(source_context, selections, deadline=deadline)
+    _preflight_phase("providers-end", deadline)
     _state.update(
         original_provider_bindings={scope: prepared_providers[scope][0] for scope in selected},
         office_reader_selection=office_reader_selection,
         prepared_reader_runtimes=prepared_reader_runtimes,
     )
     for scope in selected:
+        original_cell_progress("selection-start", scope, deadline)
         cell = directory / scope
         create_private_native_directory(root, cell)
         providers, provider_roots = prepared_providers[scope]
@@ -367,12 +375,14 @@ def _run_original_native_cells(
             sdk_selection.implementation_bytes,
             mode=0o600,
         )
+        _preflight_phase("descriptor-begin", deadline)
         atomic_write_bytes_confined(
             root,
             cell / "source-descriptor.json",
             source_context.descriptor(scope, deadline=deadline),
             mode=0o600,
         )
+        _preflight_phase("descriptor-end", deadline)
         input_reader = source_context.current_source_reader
         implementation_input = input_reader.read((cell / "implementation-input.json").relative_to(root).as_posix())
         source_descriptor = input_reader.read((cell / "source-descriptor.json").relative_to(root).as_posix())
@@ -407,12 +417,13 @@ def _run_original_native_cells(
             "formats": list(lookup[scope].formats),
             "source_digest": before,
             "timeout_seconds": timeout_seconds,
-            "deadline_monotonic": deadline,
+            "deadline_monotonic": worker_deadline,
             "observer_tools": observer_tools,
             "expected_platform": expected_platform,
             "source_inputs": source_inputs,
         }
         specification = write_json(root, cell / "spec.json", spec)
+        _preflight_phase("sdk-command-begin", deadline)
         command = list(
             selected_sdk_native_command(
                 Path(sys.executable),
@@ -430,14 +441,17 @@ def _run_original_native_cells(
                     pdfium_provider,
                     office_fonts,
                 ),
+                scope=scope,
                 provider_audit_roots=provider_roots,
                 implementation_binding_path=implementation_input.path,
                 audit_closure_directory=closure_directory,
-                deadline=deadline,
+                deadline=worker_deadline,
             )
         )
+        _preflight_phase("sdk-command-end", deadline)
         from infrastructure.reporting.native_original_supervisor import NativeOriginalSupervisor
 
+        _preflight_phase("supervisor-begin", deadline)
         specification_snapshot = SnapshotReader(root).read(specification["path"])
         supervisor = NativeOriginalSupervisor(
             source_context,
@@ -447,10 +461,11 @@ def _run_original_native_cells(
             tuple(command),
             closure_directory,
             closure_identity,
-            deadline=deadline,
+            deadline=worker_deadline,
             pdfium_provider=pdfium_provider,
         )
-        remaining = deadline - time.monotonic()
+        _preflight_phase("supervisor-end", deadline)
+        remaining = worker_deadline - time.monotonic()
         observation: dict[str, Any] = {
             "schema_version": PROCESS_SCHEMA,
             "run_id": run_id,
@@ -490,6 +505,7 @@ def _run_original_native_cells(
             try:
                 worker_env = native_environment(root, Path(sys.executable), cell)
                 worker_env.update(source_environment(source_context))
+                original_cell_progress("worker-start", scope, worker_deadline)
                 observation.update(supervisor.launch(cell, worker_env))
             except KeyboardInterrupt:
                 observation.update(
@@ -498,10 +514,12 @@ def _run_original_native_cells(
                     timed_out=False,
                     diagnostic="native supervisor interrupted",
                 )
+        if observation["pid"] is not None:
+            original_cell_progress("worker-completed", scope, worker_deadline)
         observation["host_after"] = native_host_observation()
         if observation["completed_monotonic"] is None:
             observation["completed_monotonic"] = time.monotonic()
-        if observation["completed_monotonic"] >= deadline:
+        if observation["completed_monotonic"] >= worker_deadline:
             observation.update(
                 exit_code=130 if observation["exit_code"] == 130 else 124,
                 timed_out=observation["exit_code"] != 130,
@@ -544,7 +562,8 @@ def _run_original_native_cells(
                 observation["diagnostic"] = str(error)
                 process = write_json(root, cell / "process.json", observation)
                 item["process"] = process
-        if observation["exit_code"] in {124, 130}:
+        original_cell_progress("terminal-observed", scope, deadline)
+        if observation["exit_code"] != 0 or observation["custody_refused"]:
             break
 
 

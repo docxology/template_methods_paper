@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+from infrastructure.reporting.native_worker_startup_diagnostics import (
+    _worker_execution_observer,
+    _worker_execution_phase,
+)
+
 from infrastructure.reporting.native_office_diagram_runtime import PDFiumRuntimeAdmission
-from infrastructure.reporting.native_office_diagram_source import prepare_office_diagram_source
 from infrastructure.reporting.native_office_full_worker_context import verify_office_font_nominations
 from infrastructure.reporting.native_format_pdf_source_decode_bounds import (
     SourceImageDecodeBudget,
 )
 
 import argparse
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import json
 import os
 import sys
 import time
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -44,9 +49,14 @@ from infrastructure.project.public_acceptance_evidence import (
 )
 from infrastructure.reporting.native_format_acceptance_checks import (
     NativeToolUnavailable,
-    audit_pdf_raster,
     native_tool_record,
     parse_native_bytes,
+)
+from infrastructure.reporting.native_format_acceptance_worker_artifacts import (
+    observe_native_deliverables,
+)
+from infrastructure.reporting.native_format_acceptance_worker_closing import (
+    close_native_worker_custody,
 )
 from infrastructure.reporting.native_format_acceptance_contracts import (
     CONTROL_SCHEMA,
@@ -58,16 +68,11 @@ from infrastructure.reporting.native_format_acceptance_contracts import (
     native_environment,
     SOURCE_RENDER_ENV_NAMES,
 )
-from infrastructure.reporting.native_format_content_contracts import compile_pdf_content_contract
 from infrastructure.reporting.native_format_observer_dispatch import (
-    observe_native_artifact,
     observe_format_controls,
 )
-from infrastructure.reporting.native_format_observer_outcome import native_observer_outcome
-from infrastructure.reporting.native_oracle_axis_facts import native_observer_components
 from infrastructure.project.native_format_library_custody import (
     observe_native_library_custody,
-    validate_native_library_custody,
 )
 from infrastructure.reporting.native_format_portable_custody import (
     executable_observation,
@@ -75,9 +80,8 @@ from infrastructure.reporting.native_format_portable_custody import (
 )
 from infrastructure.reporting.native_format_pdf_oracles import (
     PDF_CONTROL_CODES,
-    inspect_pdf_content,
 )
-from infrastructure.reporting.native_print_artifact_observer import PRINT_SCOPES, selected_print_artifact
+from infrastructure.reporting.native_print_artifact_observer import PRINT_SCOPES
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
 from infrastructure.reporting.native_hydration_reconstruction import observe_native_pdf_recomposition
 from infrastructure.reporting.native_oracle_phase import NativeOraclePhase
@@ -109,6 +113,43 @@ from infrastructure.reporting.native_format_worker_controls import (
 )
 
 
+def _native_startup_phase(phase: str) -> None:
+    try:
+        observer = globals().get("_native_startup_observer")
+        if observer is not None:
+            observer(phase, sys._getframe(1))
+    except Exception:
+        pass
+
+
+@contextmanager
+def _retained_native_stage_prefix(raw: dict[str, Any], producer: Any) -> Iterator[Callable[[], None]]:
+    """Retain the real failed prefix, but never refresh an already captured graph."""
+    captured = False
+
+    def capture() -> None:
+        nonlocal captured
+        if captured:
+            raise ValueError("native completed stage prefix was already captured")
+        raw["stage_children"] = list(producer.stage_children)
+        captured = True
+
+    try:
+        yield capture
+    finally:
+        if not captured:
+            try:
+                capture()
+            except (OSError, ValueError, RuntimeError) as error:
+                # The worker handler still owns the primary exception. Keep this
+                # additional refusal separately until its closing diagnostics join.
+                raw.setdefault("closing_custody_diagnostics", []).append(
+                    f"actual native completed-stage prefix custody refused: {error}"
+                )
+                raw["status"] = "fail"
+                raw["execution_exit_code"] = raw["execution_exit_code"] or 1
+
+
 def require_canonical_native_stages(plan: Any) -> None:
     """A renamed or replaced no-op plan cannot certify existing native artifacts."""
     targets = [stage.script for stage in plan.stages]
@@ -137,32 +178,39 @@ def _run_native_worker(
     removes its current renderer-owned outputs before producing them again.
     Shared infrastructure verification belongs to the separate root gate.
     """
-    root = root.resolve()
-    validate_native_specification(specification)
-    host_before = native_host_observation()
-    if host_before["system"] != specification["expected_platform"]:
-        raise ValueError("native worker host differs from the supervisor platform obligation")
-    if any(key in SOURCE_RENDER_ENV_NAMES or key.startswith("SLIDES_") for key in os.environ):
-        raise ValueError("native worker received an ambient rendering override")
-    scope, run_id = specification["scope"], specification["run_id"]
-    directory = evidence_directory(root, root / specification["directory"])
-    deadline = specification["deadline_monotonic"]
-    from infrastructure.reporting.native_tool_producer import (
-        current_native_producer_operation,
-    )
+    with _worker_execution_phase("worker-initial-setup"):
+        root = root.resolve()
+        validate_native_specification(specification)
+        host_before = native_host_observation()
+        if host_before["system"] != specification["expected_platform"]:
+            raise ValueError("native worker host differs from the supervisor platform obligation")
+        if any(key in SOURCE_RENDER_ENV_NAMES or key.startswith("SLIDES_") for key in os.environ):
+            raise ValueError("native worker received an ambient rendering override")
+        scope, run_id = specification["scope"], specification["run_id"]
+        directory = evidence_directory(root, root / specification["directory"])
+        deadline = specification["deadline_monotonic"]
+        from infrastructure.reporting.native_tool_producer import (
+            current_native_producer_operation,
+        )
 
-    producer = current_native_producer_operation()
-    if producer is None:
-        raise ValueError("native worker requires its genuine live Source owner")
-    native_reader = SnapshotReader(root, native_producer_operation=producer)
-    source_context.verify_correspondence(source_context.reference, root, source_context.current_source_reader, deadline)
+        producer = current_native_producer_operation()
+        if producer is None:
+            raise ValueError("native worker requires its genuine live Source owner")
+        native_reader = SnapshotReader(root, native_producer_operation=producer)
+    with _worker_execution_phase("worker-correspondence"):
+        source_context.verify_correspondence(
+            source_context.reference, root, source_context.current_source_reader, deadline
+        )
     formats = tuple(specification["formats"])
-    before = public_source_digest(root)
-    if before != specification["source_digest"]:
-        raise ValueError("native admission source changed before execution")
-    runtime = runtime_identity()
-    interpreter_before = executable_observation(Path(sys.executable))
-    runtime_binding = write_json(root, directory / "runtime.json", {**runtime, "execution_exit_code": 0})
+    with _worker_execution_phase("worker-fingerprint"):
+        before = public_source_digest(root)
+        if before != specification["source_digest"]:
+            raise ValueError("native admission source changed before execution")
+    with _worker_execution_phase("worker-runtime-observation"):
+        runtime = runtime_identity()
+        interpreter_before = executable_observation(Path(sys.executable))
+    with _worker_execution_phase("worker-runtime-binding"):
+        runtime_binding = write_json(root, directory / "runtime.json", {**runtime, "execution_exit_code": 0})
     raw: dict[str, Any] = {
         "schema_version": NATIVE_SCHEMA,
         "native_oracle_requirements": None,
@@ -210,8 +258,16 @@ def _run_native_worker(
         "blockers": [],
         "diagnostic": "",
     }
-    env = native_environment(root, Path(sys.executable), directory)
     try:
+        # `native_environment` resolves the interpreter-visible environment and can
+        # raise outside the delivery path it prepares. It belongs inside the
+        # protected body so a failure here is recorded rather than escaping as an
+        # unexplained exit: before this line moved, it was the only statement
+        # between `raw` existing (line 184) and the handler beginning, and it sat
+        # inside no `try` at all. A `SystemExit` raised here produced exactly the
+        # empty-diagnostic worker exit this module's BaseException clause exists to
+        # prevent.
+        env = native_environment(root, Path(sys.executable), directory)
         if runtime["missing"] or runtime["python_version"] not in {
             "3.12",
             "3.13",
@@ -249,7 +305,10 @@ def _run_native_worker(
             raw["tool_artifacts"].append(tool["artifact"])
             if tool["exit_code"] != 0 or tool["original_exit_code"] != 0:
                 raise ValueError("actual native tool version probe failed")
-        with project_output_lock(root / "projects" / scope, timeout=max(0.0, deadline - time.monotonic())):
+        with (
+            project_output_lock(root / "projects" / scope, timeout=max(0.0, deadline - time.monotonic())),
+            _retained_native_stage_prefix(raw, producer) as capture_stage_prefix,
+        ):
             published = build_native_published_audit(source_context, scope, native_reader, deadline=deadline)
             raw["published_source_audit_artifact"] = write_json(
                 root,
@@ -302,7 +361,7 @@ def _run_native_worker(
             from infrastructure.reporting.native_format_scope_replay import observe_native_scope_evidence
 
             checked_domain = observe_native_scope_evidence(source_context, raw, specification, native_reader, env)
-            raw["stage_children"] = list(producer.stage_children)
+            capture_stage_prefix()
             boundary_reader = SnapshotReader(root, native_producer_operation=producer)
             raw["analysis_data_graph"] = observe_native_analysis_boundary_graph(
                 source_context,
@@ -334,158 +393,26 @@ def _run_native_worker(
                 office_font_files,
                 env,
             )
-            checked_observers: list[dict[str, Any]] = []
-            whole_pdf: tuple[dict[str, Any], dict[str, Any]] | None = None
-            for index, artifact in enumerate(contract):
-                snapshot = native_reader.read(artifact.path)
-                observation = parse_native_bytes(artifact.format, snapshot.content)
-                row = {
-                    **asdict(artifact),
-                    "sha256": snapshot.sha256,
-                    "observation": observation,
-                }
-                if artifact.format == "pdf":
-                    row["raster"] = audit_pdf_raster(
-                        root,
-                        directory,
-                        snapshot,
-                        observation,
-                        env=env,
-                        deadline=deadline,
-                        run_id=run_id,
-                        ordinal=index,
-                    )
-                    from infrastructure.reporting.native_projection_source_dispatch import selected_source_projection
-
-                    if not selected_print_artifact(scope, artifact) and not selected_source_projection(artifact):
-                        content = compile_pdf_content_contract(root, scope, artifact, native_reader, deadline=deadline)
-                        row["content_contract"] = content.to_dict()
-                        row["pdf_content"] = inspect_pdf_content(
-                            snapshot.content,
-                            tuple(native_reader.read(item["path"]).content for item in row["raster"]["rasters"]),
-                            content,
-                            deadline=deadline,
-                        )
-                        if row["pdf_content"]["findings"]:
-                            raise ValueError(
-                                f"actual PDF content/layout/visibility failed: {row['pdf_content']['findings']}"
-                            )
-                        raw["blockers"].extend(
-                            {"tool": f"PDF source oracle {artifact.id}", "reason": reason}
-                            for reason in row["pdf_content"]["blockers"]
-                        )
-                office_admission = None
-                if artifact.format in {"docx", "epub"}:
-                    office_admission = prepare_office_diagram_source(
-                        root,
-                        directory / f"office-source-admission-{index:04d}",
-                        scope,
-                        artifact,
-                        source_context,
-                        package_root=mermaid_runtime.selection.package_root,
-                        runtime_admission=mermaid_runtime,
-                        node_executable=mermaid_runtime.selection.node_executable,
-                        chrome_executable=mermaid_runtime.selection.chrome_executable,
-                        font_files=office_font_files,
-                        decoded_pixel_budget=decoded_pixel_budget,
-                        pdfium_runtime=pdfium_runtime,
-                        env=env,
-                        deadline=deadline,
-                        run_id=run_id,
-                    )
-                selected_tools = specification.get("observer_tools", {})
-                observer = observe_native_artifact(
-                    root,
-                    directory,
-                    scope,
-                    artifact,
-                    snapshot,
-                    native_reader,
-                    env=env,
-                    deadline=deadline,
-                    run_id=run_id,
-                    ordinal=index,
-                    source_reference=source_context.reference,
-                    verify_source_correspondence=source_context.verify_correspondence,
-                    office_mermaid_admission=office_admission,
-                    epubcheck_jar=Path(selected_tools["epubcheck_jar"])
-                    if selected_tools.get("epubcheck_jar")
-                    else None,
-                    java_executable=Path(selected_tools["java_executable"])
-                    if selected_tools.get("java_executable")
-                    else None,
-                    frozen_epub_engine=root / selected_tools["frozen_epub_engine"]
-                    if selected_tools.get("frozen_epub_engine")
-                    else None,
-                )
-                row["native_observer"] = observer
-                result = native_observer_outcome(observer)
-                if result.get("status") == "fail" or result.get("findings"):
-                    raise ValueError(f"actual native observer failed for {artifact.id}: {result.get('findings')}")
-                raw["blockers"].extend(
-                    {"tool": f"native source oracle {artifact.id}", "reason": reason}
-                    for reason in result.get("blockers", [])
-                )
-                checked_observers.append(
-                    {
-                        "artifact_id": artifact.id,
-                        "findings": result["findings"],
-                        "residuals": result["blockers"],
-                        "source_observer": observer,
-                        "observations": native_observer_components(observer),
-                    }
-                )
-                raw["artifacts"].append(row)
-            if any(artifact.format == "pdf" for artifact in contract):
-                from infrastructure.reporting.native_pdf_whole_worker import observe_whole_pdf_worker
-
-                whole_pdf = observe_whole_pdf_worker(
-                    root,
-                    directory,
-                    scope,
-                    formats,
-                    native_reader,
-                    pipeline_run_id=executor.run_id,
-                    plan_digest=plan.digest,
-                    run_id=run_id,
-                    deadline=deadline,
-                    env=env,
-                    raw=raw,
-                )
-            if scope == "templates/template_pitch_deck":
-                from infrastructure.reporting.native_projection_source_dispatch import inspect_admitted_pitch_pairs
-
-                pairs = inspect_admitted_pitch_pairs(
-                    root,
-                    scope,
-                    contract,
-                    raw["artifacts"],
-                    native_reader,
-                    source_reference=source_context.reference,
-                    verify_source_correspondence=source_context.verify_correspondence,
-                    deadline=deadline,
-                )
-                raw["pitch_native_pairs"] = pairs
-                if pairs["findings"] or pairs["status"] == "fail":
-                    raise ValueError(f"actual complete Pitch native pair parity failed: {pairs['findings']}")
-                raw["blockers"].extend(
-                    {"tool": "Pitch all native pairs", "reason": reason} for reason in pairs["blockers"]
-                )
-            for kind in formats:
-                id_ = f"manuscript:{kind}"
-                primary: dict[str, Any] | None = next((item for item in raw["artifacts"] if item["id"] == id_), None)
-                if kind == "slides":
-                    primary = next(
-                        (item for item in raw["artifacts"] if item["id"].endswith(":slides")),
-                        None,
-                    )
-                if primary is None:
-                    raise ValueError("required native format has no actual artifact")
-                raw["formats"][kind] = {
-                    "path": primary["path"],
-                    "sha256": primary["sha256"],
-                    "validated": True,
-                }
+            checked_observers, whole_pdf = observe_native_deliverables(
+                root,
+                directory,
+                scope,
+                contract,
+                formats,
+                native_reader,
+                source_context,
+                raw,
+                env=env,
+                deadline=deadline,
+                run_id=run_id,
+                mermaid_runtime=mermaid_runtime,
+                office_font_files=office_font_files,
+                decoded_pixel_budget=decoded_pixel_budget,
+                pdfium_runtime=pdfium_runtime,
+                specification=specification,
+                pipeline_run_id=executor.run_id,
+                plan_digest=plan.digest,
+            )
             for kind in sorted({artifact.format for artifact in contract}):
                 raw["negative_controls"].append(_parser_control(root, directory, run_id, kind, env, deadline))
             if any(artifact.format == "pdf" for artifact in contract):
@@ -619,61 +546,71 @@ def _run_native_worker(
         if raw["status"] != "blocked":
             raw["status"] = "fail"
             raw["execution_exit_code"] = raw["execution_exit_code"] or 1
-    try:
-        raw["source_digest_after"] = public_source_digest(root)
-    except (OSError, ValueError) as error:
-        raw["source_digest_after"] = ""
-        raw["diagnostic"] = f"public source custody unavailable after native execution: {error}"
-    if raw["source_digest_after"] != before:
-        raw["status"], raw["execution_exit_code"], raw["diagnostic"] = (
-            "fail",
-            raw["execution_exit_code"] if raw["execution_exit_code"] in {130, 124} else 1,
-            raw["diagnostic"] or "public source changed during native execution",
+    except BaseException as error:  # noqa: BLE001 - a raising worker must still record why
+        # `except Exception` above cannot see `SystemExit`, `GeneratorExit` or any
+        # other `BaseException` subclass: `SystemExit` inherits from
+        # `BaseException`, not `Exception`. A `sys.exit(1)` or
+        # `raise SystemExit(1)` anywhere in the protected body therefore escaped
+        # unrecorded, leaving `raw["diagnostic"]` empty and emitting no
+        # traceback. Secondary `KeyboardInterrupt` and `SystemExit` are the
+        # canonical cases; the escape property belongs to the parent, so the
+        # handler does too.
+        #
+        # Hosted run 41954325668: all 25 native cells exited 1 with an empty
+        # diagnostic. The retained `receipt.json` recorded
+        # `worker_outcome.class == "SystemExit"` with `system_exit_code: 1`, and
+        # every worker stderr contained only `NATIVE_WORKER_STARTUP_V1` markers —
+        # no traceback exists because `SystemExit` does not produce one.
+        #
+        # Record, then re-raise: the worker must still fail. A worker that
+        # swallowed `SystemExit` and continued would be a worse defect than the
+        # one this clause exists to name.
+        # `str(SystemExit(None))` is the literal "None", which would read as a
+        # real message. Only a non-empty, non-"None" string is worth appending.
+        message = str(error)
+        detail = message if message and message != "None" else ""
+        raw["diagnostic"] = (
+            f"{type(error).__name__} escaped the worker body: {detail}"
+            if detail
+            else f"{type(error).__name__} escaped the worker body"
         )
-    if raw["library_custody_before"]:
-        try:
-            raw["library_custody_after"] = observe_native_library_custody(formats, repo_root=root)
-            validate_native_library_custody(
-                raw["library_custody_before"],
-                raw["library_custody_after"],
-                formats=formats,
-                reader=SnapshotReader(root),
-                runtime=runtime,
-            )
-        except (OSError, ValueError) as error:
-            raw["status"] = "fail"
-            raw["execution_exit_code"] = raw["execution_exit_code"] if raw["execution_exit_code"] in {124, 130} else 1
-            raw["diagnostic"] = f"native decoder custody unavailable or changed: {error}"
-    try:
-        provider_after, _ = capture_runtime_providers(
-            root,
-            specification["source_inputs"]["providers"],
-            directory / "providers",
-            retain_metadata=False,
+        raw["worker_outcome"] = {
+            "class": type(error).__name__,
+            "kind": "raised",
+            "module": type(error).__module__,
+            "system_exit_code": getattr(error, "code", None),
+        }
+        raw["status"] = "blocked" if raw["status"] == "blocked" else "fail"
+        raw["execution_exit_code"] = raw["execution_exit_code"] or 1
+        close_native_worker_custody(
+            raw,
+            root=root,
+            before=before,
+            formats=formats,
+            directory=directory,
+            specification=specification,
+            source_context=source_context,
+            native_reader=native_reader,
+            runtime=runtime,
+            deadline=deadline,
+            host_before=host_before,
+            interpreter_before=interpreter_before,
         )
-        raw["runtime_providers"]["after"] = provider_after
-        if provider_after != raw["runtime_providers"]["before"]:
-            raise ValueError("native installed providers changed during execution")
-        source_context.verify_correspondence(
-            source_context.reference,
-            root,
-            native_reader,
-            deadline,
-        )
-    except (OSError, ValueError, RuntimeError) as error:
-        raw["status"] = "fail"
-        raw["execution_exit_code"] = raw["execution_exit_code"] if raw["execution_exit_code"] in {124, 130} else 1
-        raw["diagnostic"] = f"native original source/provider closing custody failed: {error}"
-    raw["host_after"] = native_host_observation()
-    if raw["host_after"] != host_before:
-        raw["status"] = "fail"
-        raw["execution_exit_code"] = raw["execution_exit_code"] if raw["execution_exit_code"] in {124, 130} else 1
-        raw["diagnostic"] = "native worker host changed during execution"
-    raw["interpreter_observation_after"] = executable_observation(Path(sys.executable))
-    if raw["interpreter_observation_after"] != interpreter_before:
-        raw["status"] = "fail"
-        raw["execution_exit_code"] = raw["execution_exit_code"] if raw["execution_exit_code"] in {124, 130} else 1
-        raw["diagnostic"] = "native interpreter changed during execution"
+        raise
+    close_native_worker_custody(
+        raw,
+        root=root,
+        before=before,
+        formats=formats,
+        directory=directory,
+        specification=specification,
+        source_context=source_context,
+        native_reader=native_reader,
+        runtime=runtime,
+        deadline=deadline,
+        host_before=host_before,
+        interpreter_before=interpreter_before,
+    )
     return raw
 
 
@@ -703,6 +640,7 @@ def run_native_worker(
 
 def main(argv: list[str] | None = None) -> int:
     """Internal supervised worker; public CLI owns selection and final bindings."""
+    _native_startup_phase("worker-main-enter")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--spec", type=Path)
@@ -853,6 +791,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if infrastructure.__file__ is None:
         raise ValueError("native selected SDK origin is unavailable")
+    _native_startup_phase("source-admission-begin")
     source_context = admit_native_source_operation(
         root,
         NativeSDKSelection(Path(infrastructure.__file__).absolute().parent, implementation.content),
@@ -860,6 +799,7 @@ def main(argv: list[str] | None = None) -> int:
         deadline=specification["deadline_monotonic"],
         environment=os.environ,
     )
+    _native_startup_phase("source-admission-returned")
     from infrastructure.reporting.native_source_external_admission import (
         validate_original_source_descriptor,
     )
@@ -886,6 +826,7 @@ def main(argv: list[str] | None = None) -> int:
         scope: input_reader.public_path(provider["wheel_artifact"]["path"])
         for scope, provider in inputs["providers"].items()
     }
+    _native_startup_phase("source-providers-begin")
     providers, roots = admitted_native_providers(
         source_context,
         specification["scope"],
@@ -893,6 +834,8 @@ def main(argv: list[str] | None = None) -> int:
         Path(sys.executable),
         deadline=specification["deadline_monotonic"],
     )
+    _native_startup_phase("source-providers-returned")
+    _native_startup_phase("pdfium-readmission-begin")
     pdfium_provider = readmit_full_worker_pdfium_provider(
         NativePDFiumSelection(args.pdfium_site, args.pdfium_wheel),
         source_context,
@@ -902,6 +845,7 @@ def main(argv: list[str] | None = None) -> int:
         input_sha256=args.pdfium_input_sha256,
         deadline=specification["deadline_monotonic"],
     )
+    _native_startup_phase("pdfium-readmission-returned")
     roots = (*roots, *pdfium_provider.audit_roots)
     if providers != inputs["providers"] or list(map(str, roots)) != inputs["provider_roots"]:
         raise ValueError("native installed provider admission differs from original launch selection")
@@ -913,14 +857,19 @@ def main(argv: list[str] | None = None) -> int:
         deadline=specification["deadline_monotonic"],
         digest=args.office_fonts_sha256,
     )
-    raw = run_native_worker(
-        root,
-        specification,
-        source_context=source_context,
-        mermaid_selection=mermaid_selection,
-        pdfium_provider=pdfium_provider,
-        office_font_files=office_font_files,
-    )
+    _native_startup_phase("worker-execution-begin")
+    with (
+        _worker_execution_observer(globals().get("_native_startup_observer")),
+        _worker_execution_phase("run-native-worker"),
+    ):
+        raw = run_native_worker(
+            root,
+            specification,
+            source_context=source_context,
+            mermaid_selection=mermaid_selection,
+            pdfium_provider=pdfium_provider,
+            office_font_files=office_font_files,
+        )
     write_json(root, root / specification["directory"] / "native-execution.json", raw)
     code = raw["execution_exit_code"]
     if type(code) is not int:

@@ -12,7 +12,8 @@ import json
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,8 +21,10 @@ from typing import Any
 from infrastructure.core.implementation_custody import verify_implementation_custody
 from infrastructure.core.pipeline.fingerprints import canonical_digest, tree_records
 from infrastructure.core.pipeline.fingerprint_files import (
+    _ANCESTOR_FLAGS,
+    _relative_name,
     anchored_parent,
-    open_directory,
+    verify_directory,
 )
 from infrastructure.project.public_reference import (
     MAX_REFERENCE_BYTES,
@@ -30,11 +33,13 @@ from infrastructure.project.public_reference import (
     reference_binding,
 )
 from infrastructure.project.public_reference_git import (
+    GitReference,
     MAX_FILES,
     committed_blobs,
     inventory,
     remaining,
 )
+from infrastructure.project.public_source_body_admission import FixtureAdmission, admit_source_fixtures
 from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
 from infrastructure.reporting.native_projection_contracts import (
     ProjectionSourceUnsupported,
@@ -97,18 +102,77 @@ def _verify_selected_sdk(bindings: NativeExternalSourceBindings, fresh_pycache_p
 def _anchored_directory_identity(path: Path, deadline: float) -> tuple[int, int]:
     """Observe a real directory through the existing held ancestor policy."""
     remaining(deadline)
-    if not path.is_absolute() or path.absolute() != path.resolve(strict=True):
+    # The held no-follow chain below already rejects aliased ancestors.
+    # Do not resolve that same chain again before opening its actual handles.
+    if not path.is_absolute() or ".." in path.parts:
         raise ValueError("current source directory witness refuses an aliased locator")
     if path == Path(path.anchor):
         return _physical_directory(path)
-    with anchored_parent(path) as parent:
-        if parent is None:
+    # Identity witnesses do not enumerate this directory. Hold it as an
+    # ancestor of an unexamined lexical child so the existing search-only
+    # policy applies, including named-inode closing checks on the directory.
+    # Actual Source enumeration still requires its own readable handles.
+    with anchored_parent(path / ".native-directory-identity") as descriptor:
+        if descriptor is None:
             raise ValueError("current source directory witness has a missing ancestor")
-        with open_directory(parent, path.name) as descriptor:
-            observed = os.fstat(descriptor)
-            result = observed.st_dev, observed.st_ino
+        observed = os.fstat(descriptor)
+        result = observed.st_dev, observed.st_ino
     remaining(deadline)
     return result
+
+
+def _directory_identity_batch(paths: tuple[Path, ...], deadline: float) -> DirectoryIdentities:
+    """Share held ancestors within one fresh traversal, never across guards."""
+    remaining(deadline)
+    if not paths:
+        return ()
+    anchor = Path(paths[0].anchor)
+    directories = set(paths)
+    for path in paths:
+        remaining(deadline)
+        if not path.is_absolute() or ".." in path.parts or path.anchor != anchor.anchor:
+            raise ValueError("current source directory witness refuses an aliased locator")
+        directories.update(path.parents)
+    _physical_directory(anchor)
+    children: dict[Path, list[Path]] = {path: [] for path in directories}
+    for path in sorted(directories):
+        remaining(deadline)
+        if path != anchor:
+            children[path.parent].append(path)
+    observed: dict[Path, tuple[int, int]] = {}
+    with anchored_parent(anchor / ".native-directory-identity") as descriptor:
+        if descriptor is None:
+            raise ValueError("current source directory witness has a missing ancestor")
+        metadata = os.fstat(descriptor)
+        observed[anchor] = metadata.st_dev, metadata.st_ino
+        opened = [(anchor, descriptor, iter(children[anchor]))]
+        try:
+            while opened:
+                remaining(deadline)
+                path, parent, pending = opened[-1]
+                try:
+                    child = next(pending)
+                except StopIteration:
+                    if len(opened) == 1:
+                        break
+                    opened.pop()
+                    try:
+                        verify_directory(opened[-1][1], path.name, parent)
+                    finally:
+                        os.close(parent)
+                    continue
+                try:
+                    held = os.open(child.name, _ANCESTOR_FLAGS, dir_fd=parent)
+                except OSError as exc:
+                    raise ValueError("current source directory witness refuses an aliased ancestor") from exc
+                opened.append((child, held, iter(children[child])))
+                metadata = os.fstat(held)
+                observed[child] = metadata.st_dev, metadata.st_ino
+        finally:
+            for _, held, _ in reversed(opened[1:]):
+                os.close(held)
+    remaining(deadline)
+    return tuple((path, observed[path]) for path in paths)
 
 
 def _observe_source_directory_identities(root: Path, records: SourceRecords, deadline: float) -> DirectoryIdentities:
@@ -127,16 +191,15 @@ def _observe_source_directory_identities(root: Path, records: SourceRecords, dea
             paths.add(path)
     if len(paths) > MAX_FILES:
         raise ValueError("current source directory witnesses exceed the existing entry bound")
-    observed = tuple((path, _anchored_directory_identity(path, deadline)) for path in sorted(paths))
+    observed = _directory_identity_batch(tuple(sorted(paths)), deadline)
     _verify_source_directory_identities(observed, deadline)
     return observed
 
 
 def _verify_source_directory_identities(identities: DirectoryIdentities, deadline: float) -> None:
     """Require the same actual directories; never replace expected identities."""
-    for path, expected in identities:
-        if _anchored_directory_identity(path, deadline) != expected:
-            raise ValueError("current source/ancestor directory was physically replaced")
+    if _directory_identity_batch(tuple(path for path, _ in identities), deadline) != identities:
+        raise ValueError("current source/ancestor directory was physically replaced")
     remaining(deadline)
 
 
@@ -147,8 +210,11 @@ def _pure_source_records(root: Path, reader: SnapshotReader, deadline: float) ->
     declared_roots = frozenset(roots)
 
     def admit_path(path: Path) -> None:
-        relative = path.relative_to(root).as_posix()
-        reader.public_path(
+        relative = _relative_name(path, root)
+        # tree_records independently holds/rechecks the no-follow physical
+        # traversal. This callback only applies public lexical scope policy;
+        # held bytes and reader.unchanged() retain their own physical checks.
+        reader._public_lexical_path(
             relative + "/.reference-directory-policy" if path in declared_roots and path.is_dir() else relative
         )
 
@@ -165,14 +231,21 @@ def _pure_source_records(root: Path, reader: SnapshotReader, deadline: float) ->
         ):
             remaining(deadline)
             path = base if name == "." else base / name
-            relative = path.relative_to(root).as_posix()
+            relative = _relative_name(path, root)
             if kind not in {"file", "directory"}:
                 raise ValueError("native mirror has a missing or unsupported canonical source entry")
             records.append((relative, kind, digest))
             if len(records) > MAX_FILES:
                 raise ValueError("native mirror source inventory exceeds the existing bound")
             if kind == "file":
-                snapshot = reader.read(relative)
+                # The fresh no-follow census applied lexical policy to every
+                # path. Reuse only its already-held bytes, never a validation
+                # result; the digest and final physical snapshot guard follow.
+                snapshot = reader.snapshots.get(path)
+                if snapshot is None:
+                    snapshot = reader.read(relative)
+                if len(snapshot.content) > 64 * 1024 * 1024:
+                    raise ValueError("held snapshot exceeds the admitted byte ceiling")
                 total_bytes += len(snapshot.content)
                 if snapshot.sha256 != digest or total_bytes > MAX_REFERENCE_BYTES:
                     raise ValueError("native mirror source changed or exceeds the existing held-byte bound")
@@ -181,6 +254,31 @@ def _pure_source_records(root: Path, reader: SnapshotReader, deadline: float) ->
         raise ValueError("native mirror repeats or changes an admitted source path")
     remaining(deadline)
     return result
+
+
+def _verify_current_source_modes(
+    root: Path, reader: SnapshotReader, git: GitReference, records: SourceRecords, deadline: float
+) -> FixtureAdmission:
+    """Census current fixture DATA before checking raw-Git or declared modes."""
+    fixtures = admit_source_fixtures(root, reader, git, deadline)
+    fixture_files = dict(fixtures.files)
+    blobs = committed_blobs(git)
+    for relative, kind, _ in records:
+        remaining(deadline)
+        if kind != "file":
+            continue
+        binding = blobs.get(relative)
+        if binding is not None:
+            executable = binding[0].mode == "100755"
+        elif relative in fixture_files:
+            executable = fixture_files[relative][2]
+        else:
+            raise ValueError("native current source lacks a committed blob or admitted fixture body")
+        metadata = (root / relative).lstat()
+        if not stat.S_ISREG(metadata.st_mode) or bool(metadata.st_mode & 0o111) != executable:
+            raise ValueError("native current mirror source type/mode differs from its admitted source")
+    fixtures.verify(deadline)
+    return fixtures
 
 
 @dataclass(frozen=True)
@@ -201,23 +299,27 @@ class NativeSourceContext:
         records = _pure_source_records(root, self.current_source_reader, deadline)
         if records != self.source_records:
             raise ValueError("native current mirror directory/negative/file source inventory differs")
-        blobs = committed_blobs(self.reference.git)
+        fixtures = _verify_current_source_modes(root, self.current_source_reader, self.reference.git, records, deadline)
+        if (fixtures.files, fixtures.absent_groups) != (
+            self.reference.fixtures.files,
+            self.reference.fixtures.absent_groups,
+        ):
+            raise ValueError("native current fixture census differs from admitted original source")
         for relative, kind, _ in records:
             remaining(deadline)
             if kind != "file":
                 continue
-            actual = self.current_source_reader.read(relative)
-            if actual.content != self.reference.read(relative):
+            # The fresh no-follow census already admitted these held bytes;
+            # mode checks and both closing snapshot/directory guards stay fresh.
+            actual = self.current_source_reader.snapshots.get(root / relative)
+            if actual is None or actual.content != self.reference.read(relative):
                 raise ValueError("native current mirror source bytes differ from admitted original source")
-            row, _ = blobs[relative]
-            metadata = actual.path.lstat()
-            if not stat.S_ISREG(metadata.st_mode) or bool(metadata.st_mode & 0o111) != (row.mode == "100755"):
-                raise ValueError("native current mirror source type/mode differs from its committed source blob")
         if not self.current_source_reader.unchanged() or not current_reader.unchanged():
             raise ValueError("native current source/artifact snapshots changed during correspondence")
         if _physical_directory(root) != self.bindings.current_root_identity:
             raise ValueError("native current mirror was replaced during correspondence")
         _verify_source_directory_identities(self.current_source_directories, deadline)
+        fixtures.verify(deadline)
         remaining(deadline)
 
     def verify_correspondence(
@@ -228,6 +330,22 @@ class NativeSourceContext:
         deadline: float,
     ) -> None:
         """Fit SourceCorrespondence without a no-op or output-derived authority."""
+        with self._correspondence_guard(reference, current_root, current_reader, deadline):
+            pass
+
+    @contextmanager
+    def _correspondence_guard(
+        self,
+        reference: PublicReference,
+        current_root: Path,
+        current_reader: SnapshotReader,
+        deadline: float,
+    ) -> Iterator[None]:
+        """Bracket fixed synchronous held-DATA checks, never a child or capability.
+
+        Each invocation opens and closes the complete original correspondence.
+        No verified token, caller-selected callback or reusable result is yielded.
+        """
         remaining(deadline)
         bindings = self.bindings
         if (
@@ -244,15 +362,20 @@ class NativeSourceContext:
         if before_git != reference.git:
             raise ValueError("native current mirror Root/index/pin membership differs from admitted original source")
         self._verify_current_source(current_reader, deadline)
-        if inventory(current_root, bindings.expected_commit, deadline) != before_git:
-            raise ValueError("native current mirror Git custody changed during correspondence")
-        reference.verify_unchanged(deadline=deadline)
-        _verify_selected_sdk(bindings, self.fresh_pycache_prefix)
-        if inventory(current_root, bindings.expected_commit, deadline) != before_git:
-            raise ValueError("native current mirror Git custody changed during closing source/SDK checks")
-        # No reference/SDK custody or native Git verification call follows.
-        # In particular, mutation during the last native Git query is observed.
-        self._verify_current_source(current_reader, deadline)
+        try:
+            yield None
+        finally:
+            if self.bindings is not bindings or self.reference is not reference or current_reader.root != current_root:
+                raise ValueError("native source correspondence binding changed inside its lexical checks")
+            if inventory(current_root, bindings.expected_commit, deadline) != before_git:
+                raise ValueError("native current mirror Git custody changed during correspondence")
+            reference.verify_unchanged(deadline=deadline)
+            _verify_selected_sdk(bindings, self.fresh_pycache_prefix)
+            if inventory(current_root, bindings.expected_commit, deadline) != before_git:
+                raise ValueError("native current mirror Git custody changed during closing source/SDK checks")
+            # No reference/SDK custody or native Git verification call follows.
+            # In particular, mutation during the last native Git query is observed.
+            self._verify_current_source(current_reader, deadline)
 
     def descriptor(self, scope: str, *, deadline: float) -> bytes:
         """Emit a supervisor-retained observation after actual original admission.
@@ -269,6 +392,12 @@ class NativeSourceContext:
             self.current_source_reader,
             deadline,
         )
+        return self._descriptor_data(scope, deadline=deadline)
+
+    def _descriptor_data(self, scope: str, *, deadline: float) -> bytes:
+        """Format held observation DATA; callers supply their fresh enclosing guard."""
+        if scope not in PUBLIC_PROJECT_NAMES:
+            raise ValueError("native source descriptor requires an exact public scope")
         value = {
             "schema_version": DESCRIPTOR_SCHEMA,
             "run_id": self.bindings.run_id,

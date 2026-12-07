@@ -23,7 +23,12 @@ from infrastructure.reporting.release_readiness_validators import validate_accep
 
 
 def _details(
-    probe: dict[str, Any], bundle_artifact: dict[str, str], observed: dict[str, Any], policy_sha256: str
+    probe: dict[str, Any],
+    bundle_artifact: dict[str, str],
+    observed: dict[str, Any],
+    policy_sha256: str,
+    *,
+    portable_artifact: dict[str, str],
 ) -> dict[str, Any]:
     runtime = observed["runtime"]
     return {
@@ -34,6 +39,7 @@ def _details(
         "interpreter": runtime["executable"],
         "runtime_artifact": probe["binding"],
         "root_case_bundle_artifact": bundle_artifact,
+        "portable_root_artifact": portable_artifact,
         "case_policy_sha256": policy_sha256,
         "policy_artifact_sha256": observed["policy_artifact"]["sha256"],
     }
@@ -116,7 +122,7 @@ def run_root_case_acceptance(
 ) -> dict[str, Any]:
     """Execute prepared interpreters serially; all other required cells remain explicit.
 
-    Source-owned v2 classification is mandatory. Publication, paid operations and
+    Source-owned current policy classification is mandatory. Publication, paid operations and
     runtime acquisition are unavailable here. An enclosing program supervises
     synchronous API admission/readback if it requires a hard overall deadline.
     """
@@ -193,8 +199,9 @@ def run_root_case_acceptance(
                 status, original_code = "fail", 1
                 child_codes.append(original_code)
         if observation is not None and bundle_artifact is not None:
-            details = _details(probe, bundle_artifact, observation, policy.sha256)
-            details["portable_root_artifact"] = produced["portable_artifact"]
+            details = _details(
+                probe, bundle_artifact, observation, policy.sha256, portable_artifact=produced["portable_artifact"]
+            )
             policy_proof = policy_proof or (details, command)
             if minor == coverage_requirement.python_version:
                 coverage_proof = (
@@ -225,7 +232,7 @@ def run_root_case_acceptance(
                     fingerprint,
                     "blocked",
                     command,
-                    {"python_version": minor, "execution_exit_code": 75, "diagnostic": why},
+                    {"python_version": minor, "diagnostic": why},
                     [{"tool": requirement.case_unit, "reason": why}],
                     identity=identity,
                 )
@@ -242,13 +249,21 @@ def run_root_case_acceptance(
                         "python_version": minor,
                         "execution_exit_code": original_code,
                         "diagnostic": "original prepared-runtime cohort or independent reader failed",
+                        **({"runtime_artifact": probe["binding"]} if probe.get("binding") else {}),
+                        **({"timed_out": probe["timed_out"]} if "timed_out" in probe else {}),
                     },
                     identity=identity,
                 )
                 observed_state = "fail"
             else:
                 details = {
-                    **_details(probe, bundle_artifact, observation, policy.sha256),
+                    **_details(
+                        probe,
+                        bundle_artifact,
+                        observation,
+                        policy.sha256,
+                        portable_artifact=produced["portable_artifact"],
+                    ),
                     "collected": len(requirement.case_nodes),
                     "passed": len(requirement.case_nodes),
                     "failed": 0,
@@ -277,7 +292,7 @@ def run_root_case_acceptance(
                 fingerprint,
                 "blocked",
                 ["unobserved-required-root-runtime"],
-                {"execution_exit_code": 75, "diagnostic": "Root runtime stopped before required cell"},
+                {"diagnostic": "Root runtime stopped before required cell"},
                 [{"tool": requirement.id, "reason": "required cell remains unobserved"}],
                 identity=identity,
             )
@@ -291,7 +306,7 @@ def run_root_case_acceptance(
                 fingerprint,
                 "blocked",
                 ["unavailable-complete-root-cohort"],
-                {"execution_exit_code": 75},
+                {},
                 [{"tool": requirement.id, "reason": "no successful original required Root cohort"}],
                 identity=identity,
             )

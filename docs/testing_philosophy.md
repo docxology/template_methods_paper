@@ -30,20 +30,20 @@ a signal: move that code to `scripts/` and test the `src/` boundary directly.
 | `test_trust.py` | `ProvenanceTier`, hash-chain append/verify, tamper detection |
 | `test_examples_methods.py` | The two worked example methods pass every gate and compile |
 | `test_project_paths.py` | `project_output_dirs` and `resolve_project_root` path plumbing |
-| `test_manuscript_variables.py` | Every `{{TOKEN}}` referenced in `docs/manuscript/*.md` is emitted |
+| `test_manuscript_variables.py` | Every `{{TOKEN}}` referenced in `manuscript/*.md` is emitted |
 | `test_methods_analysis_script.py` | Thin script `run_methods_analysis()` writes real exports + reports + a figure to a temp root |
 
-Configuration: `pyproject.toml`
+Configuration: `projects/templates/template_methods_paper/pyproject.toml`
 (`fail_under = 90`, matching the root pipeline gate).
 
-Conftest: `tests/conftest.py`
+Conftest: `projects/templates/template_methods_paper/tests/conftest.py`
 (sets `MPLBACKEND=Agg`, adds `src/` and the repo root to `sys.path`, and
 ships shared `Method` fixtures — `linear_method`, `diamond_method`, and one
 fixture per gate-failure mode).
 
 Live test count and coverage percentage:
-[`docs/_generated/COUNTS.md`](https://github.com/docxology/template/blob/87704feae0a4490ef7dad9c931d268e8c30273c2/docs/_generated/COUNTS.md)
-(or `uv run --no-sync pytest tests/ --collect-only -q` from the project directory).
+[`docs/_generated/COUNTS.md`](../../../../docs/_generated/COUNTS.md)
+(or `uv run pytest tests/ --collect-only -q` from the project directory).
 
 ## Test Organization
 
@@ -58,7 +58,7 @@ names a test class absent from `tests/`.
 
 ```toml
 [tool.coverage.run]
-source = ["src/template_methods_paper"]
+source = ["src"]
 branch = true
 omit = ["tests/*", "*/__init__.py", "*/test_*.py"]
 
@@ -66,10 +66,11 @@ omit = ["tests/*", "*/__init__.py", "*/test_*.py"]
 fail_under = 90
 ```
 
-Authoritative gate (measures the installed package):
+Authoritative gate (measures all of `src/`):
 
 ```bash
-uv run --no-sync pytest tests/ --cov=src/template_methods_paper --cov-report=term-missing --cov-fail-under=90
+cd projects/templates/template_methods_paper
+uv run pytest tests/ --cov=src --cov-report=term-missing --cov-fail-under=90
 ```
 
 ## Zero-Mock Checklist
@@ -86,12 +87,12 @@ uv run --no-sync pytest tests/ --cov=src/template_methods_paper --cov-report=ter
 
 ## Structural Rule: If You Need a Mock, Move the Code
 
-- **`src/template_methods_paper/methods_dsl/*`** — the model, validation, and
-  compiler work on supplied data. Export writers accept explicit paths and
-  are tested with real temporary files. `_logging.py` is the declared
-  `infrastructure.*` import exception.
-- **`scripts/methods_analysis.py`** chooses output paths and plots results.
-  `test_methods_analysis_script.py` exercises it against a temporary root.
+- **`src/template_methods_paper/methods_dsl/*`** — pure model/validation/compilation/export/trust
+  logic; no plotting, no file I/O, no `infrastructure.*` imports except the
+  one declared exception in `_logging.py`.
+- **`scripts/methods_analysis.py`** — the only place matplotlib and file
+  writes live; tested by `test_methods_analysis_script.py` against a temp
+  root.
 
 ## Running the Gate
 
@@ -99,7 +100,8 @@ A green exit code is **not** proof the suite ran. Confirm **N collected > 0
 AND coverage ≥ 90%**.
 
 ```bash
-uv run --no-sync pytest tests/ --cov=src/template_methods_paper --cov-fail-under=90 -q
+cd projects/templates/template_methods_paper
+uv run pytest tests/ --cov=src --cov-fail-under=90 -q
 ```
 
 See [`troubleshooting.md`](troubleshooting.md).

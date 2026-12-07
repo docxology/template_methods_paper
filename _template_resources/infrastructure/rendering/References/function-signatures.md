@@ -7,8 +7,12 @@
 class RenderManager:
     """Manages multi-format rendering from a single source."""
 
-    def __init__(self, config: Optional[RenderingConfig] = None,
-                 manuscript_dir: Optional[Path] = None, figures_dir: Optional[Path] = None):
+    def __init__(
+        self,
+        config: Optional[RenderingConfig] = None,
+        manuscript_dir: Optional[Path] = None,
+        figures_dir: Optional[Path] = None,
+    ):
         """Initialize render manager.
 
         Args:
@@ -74,7 +78,9 @@ class RenderManager:
             Path to generated HTML
         """
 
-    def render_combined_pdf(self, source_files: List[Path], manuscript_dir: Path, project_name: str = "project") -> Path:
+    def render_combined_pdf(
+        self, source_files: List[Path], manuscript_dir: Path, project_name: str = "project"
+    ) -> Path:
         """Render combined PDF from multiple markdown files.
 
         Args:
@@ -86,7 +92,9 @@ class RenderManager:
             Path to generated combined PDF file
         """
 
-    def render_combined_web(self, source_files: List[Path], manuscript_dir: Path, project_name: str = "project") -> Path:
+    def render_combined_web(
+        self, source_files: List[Path], manuscript_dir: Path, project_name: str = "project"
+    ) -> Path:
         """Render combined HTML from multiple markdown files.
 
         Args:
@@ -179,7 +187,7 @@ def discover_manuscript_files(manuscript_dir: Path) -> List[Path]:
 
 ### manuscript_injection.py
 
-Shared `{{TOKEN}}` substitution utility. All three template projects delegate to these functions so the regex, excluded-file logic, and unresolved-token behaviour are identical across projects.
+Shared `{{TOKEN}}` substitution utility. All three template projects delegate to these functions so the regex, excluded-file logic, and unresolved-token behavior are identical across projects.
 
 #### EXCLUDED_DOC_FILENAMES (constant)
 ```python
@@ -239,35 +247,31 @@ class WebRenderer:
             Path to generated HTML
         """
 
-    def render_combined(self, source_files: List[Path], manuscript_dir: Path, project_name: str = "project") -> Path:
+    def render_combined(
+        self,
+        source_files: list[Path],
+        manuscript_dir: Path,
+        project_name: str = "project",
+        *,
+        paper_layout: PaperLayout | None = None,
+    ) -> Path:
         """Render multiple markdown files as a combined HTML document.
 
-        Combines all source files, applies CSS styling, and generates a single index.html
-        with table of contents and embedded CSS.
+        Resolves the complete manuscript once, generates index.html with table
+        of contents and embedded CSS, and creates or replaces every source's
+        split page using that same global reference and numbering context.
 
         Args:
-            source_files: List of markdown files in order
+            source_files: Complete manuscript roster in order
             manuscript_dir: Directory containing manuscript files
             project_name: Name of the project for filename generation
+            paper_layout: Optional admitted paper layout
 
         Returns:
             Path to generated combined HTML file (index.html)
 
         Raises:
             RenderingError: If combination or rendering fails
-        """
-
-    def _combine_markdown_files(self, source_files: List[Path]) -> str:
-        """Combine multiple markdown files into one.
-
-        Args:
-            source_files: List of markdown files in order
-
-        Returns:
-            Combined markdown content
-
-        Raises:
-            RenderingError: If any file cannot be read or contains invalid content
         """
 
     def _embed_css(self, html_file: Path) -> None:
@@ -393,14 +397,13 @@ def ensure_setmathfont(preamble: str, math_font: str = "latinmodern-math.otf") -
 
 ### Combined PDF helpers (`_pdf_combined_*.py`)
 
-`PDFRenderer.render_combined()` delegates to focused modules (re-exported from
-`_pdf_combined_renderer.py` for backward compatibility):
+`PDFRenderer.render_combined()` delegates to focused modules:
 
 | Module | Role |
 | --- | --- |
 | `_pdf_combined_markdown.py` | Mermaid, figure paths, dotted-key `manuscript_vars.yaml` substitution (`{{maturity.real}}`, etc.) — not UPPER_SNAKE project tokens (see `manuscript_injection.py`) |
 | `_pdf_combined_pandoc.py` | Pandoc CLI construction and subprocess execution |
-| `_pdf_combined_latex.py` | Starred-heading hyperref repair, post-Pandoc LaTeX normalisation |
+| `_pdf_combined_latex.py` | Starred-heading hyperref repair, post-Pandoc LaTeX normalization |
 | `_pdf_combined_preamble.py` | `preamble.md` + title page injection (via `_pdf_title_page.py`) |
 | `_pdf_combined_bibliography.py` | Multi-`.bib` discovery and `\bibliography{}` placement |
 | `_pdf_combined_prevalidate.py` | Figure reference checks, markdown/citation hard gate |
@@ -476,7 +479,7 @@ defends against this on two complementary axes:
 
 1. **Adaptive `--slide-level` (2–4)**: chooses the deepest useful heading
    level present in the source, capped at h4. This gives dense sections real
-   frame boundaries while preserving the legacy level-2 behavior for shallow
+   frame boundaries while preserving level-2 composition for shallow
    sources.
 2. **`--lua-filter _beamer_allowframebreaks.lua`**: the filter tags
    every h1/h2 with the `allowframebreaks` class, so Pandoc emits
@@ -484,7 +487,7 @@ defends against this on two complementary axes:
    long h2 across slides automatically.
 
 The Lua filter is applied defensively (only when the file is present),
-so removing it falls back to the previous behaviour without breaking
+so removing it falls back to the previous behavior without breaking
 the renderer.
 
 ### latex_utils.py
@@ -528,6 +531,7 @@ def compile_latex(
 ```python
 class PackageStatus(NamedTuple):
     """Status of a LaTeX package check."""
+
     package: str
     available: bool
     version: Optional[str] = None
@@ -538,6 +542,7 @@ class PackageStatus(NamedTuple):
 ```python
 class ValidationReport:
     """Report of LaTeX package validation."""
+
     checked_packages: List[str]
     available_packages: List[str]
     missing_packages: List[str]
@@ -577,8 +582,7 @@ def check_latex_package(package_name: str, kpsewhich_path: Optional[Path] = None
 #### validate_packages (function)
 ```python
 def validate_packages(
-    required_packages: Optional[List[str]] = None,
-    kpsewhich_path: Optional[Path] = None
+    required_packages: Optional[List[str]] = None, kpsewhich_path: Optional[Path] = None
 ) -> ValidationReport:
     """Validate all required LaTeX packages.
 
@@ -638,7 +642,7 @@ class RenderingConfig:
         pandoc_path: str = "pandoc",
         output_dir: Path = Path("output"),
         max_compilation_passes: int = 4,
-        validate_packages: bool = True
+        validate_packages: bool = True,
     ):
         """Initialize rendering configuration.
 
@@ -697,12 +701,4 @@ def render_web_command(args):
 ```python
 def main():
     """Main CLI entry point for rendering tools."""
-```
-
-### render_all_cli.py
-
-#### main (function)
-```python
-def main():
-    """Main function for render all CLI."""
 ```

@@ -1,8 +1,80 @@
 # Reporting Module - Quick Reference
 
+Auxiliary original ZIP import uses the existing Source-native whole-transport
+8 GiB ceiling separately from the unchanged 64 MiB compressed archive and
+individual-file limits and the 10,000-member auxiliary census. It preflights
+physical disk reserve, decodes one bounded member at a time, and verifies exact
+copied bytes. Both the matrix collector and the distinct ARL readback use this
+same importer, and the matrix accumulates actual decoded bytes and member counts
+across its cells before the next import, retaining the whole 200,000-member ceiling. The shared graph collector preserves exact sized bindings,
+Source exclusion, member and byte totals, and the original finite reader clock.
+Byte transport grants no process, provider, model, aggregate or release authority;
+the full consumer still validates every original and capability projection.
+
+Artifact graphs nominate only the exact `path`/`sha256` binding, its `bytes`
+variant, and the native raster variant with `width_px`, `height_px` and `variance`.
+Additional fields describe owner-specific DATA rather than granting Root path
+coordinates. Native candidate packing still includes the authenticated native
+custodian's complete census and every readiness snapshot consumed by the same
+passing reader. Its original absolute-in-Root and parent-relative `payload-*`
+normalization remain unchanged. Graphs accept general JSON values, including
+arrays, while rejecting duplicate fields at every depth. Semantic object readers
+continue to require a JSON object.
+
 Pipeline reporting and error aggregation utilities.
 
+`native_auxiliary_print_custody.py` owns only the fixed Darwin auxiliary print
+role. Its live worker registers actual ToolAPI events; completed replay needs
+the genuine original supervisor or authenticated hosted collector. It grants
+no full-native, browser, Office, stage, or PDFium authority. Print witness
+self-validation and later replay retain all existing Source/font/library/page
+and native process predicates.
+
+Hosted transport forwards `GH_TOKEN` only through the fixed installed Source
+reader launch. The reader consumes it into a private nomination before work,
+then binds that nomination after genuine Source admission. Fixed github.com
+API/download operations serve Root, native, candidate and print collectors;
+their guardians and ordinary project/native children stay credential-free.
+Raw credentials never enter argv or retained evidence, and later-job tokens
+are not compared to earlier credential commitments.
+
+The package facade resolves stable exports on first use and returns the original
+provider objects. Importing a reporting leaf does not initialize executive,
+document-validation, rendering, or plotting providers. Optional dashboard
+availability is still observed when its exports or package enumeration request it.
+
+`native_project_provider_batch.py` admits a fixed public provider selection under
+one held Source boundary, then closes the original Source, SDK and fixture checks
+before returning. `native_preparation_progress.py` emits bounded phase labels and
+remaining time for diagnostics; progress output never grants native admission.
+
+`native_worker_startup_diagnostics.py` embeds fixed, bounded startup observations
+in the Source-owned native worker command without importing candidate code before
+SDK admission. Samples show an anchored worker/bootstrap frame and its callers,
+not the active callee. Missing records remain unknown; a blocked diagnostic writer
+can outlive cancellation. These observations do not certify execution or cleanup.
+During the existing worker execution only, an owner-PID/thread-checked ContextVar
+routes fixed begin/returned/raised setup boundaries to that same bounded sink.
+Execution phase records do not replace the caller-owned worker/bootstrap sampler
+anchor; suspended diagnostic helper frames never become its anchor.
+Entry labels bracket the actual context manager entry, not its later body/exit.
+Mermaid ToolAPI return is separate from the retained Node process end: producer
+verification and retained DATA checks can still run after the process exits.
+The unchanged V1 eight-field schema reports wall-clock observations, not process
+CPU. Existing queue/event/byte/deadline caps can drop observations; a missing
+returned/raised record does not identify an interrupted callee.
+The 84 allowlisted phase slots reserve capacity inside the original 96-record
+cap: anchored-stack observations may consume at most 12 records across all six
+sample times. Diagnostic delivery is still best-effort, never guaranteed.
+Retention phases are active only inside the fixed Mermaid Node-version ToolAPI
+call; later unrelated tool custody cannot reuse those labels. Post-Node guard
+entry and full-guard completion are separate from its DATA/observation body.
+
 ## Overview
+
+Acceptance evidence helpers keep scope selection separate from proof. `evidence_class.py` composes a scope-owned class from its existing source, deliverable and shared stage digests; missing stage custody raises `ClassUnavailable`. Repository-spanning and unrecognized kinds retain the full repository fingerprint, and artifacts without a class binding continue through the existing legacy comparison. The classification does not establish successful execution or publication.
+
+`native_cell_selection.py` names the primary index and shard prefix for one declared native cell without changing index filenames or shard members. `cell_selection` checks local admissibility only. The joined `union_selection` is the sole completeness assertion: every declared public scope appears exactly once, with nothing missing, duplicated or extra.
 
 The reporting module provides reporting capabilities for pipeline execution, including:
 
@@ -26,7 +98,7 @@ The reporting module provides reporting capabilities for pipeline execution, inc
   and root bundle, use exact-byte ordering for largest files, and declare
   `project-output` or Stage 5 `stage5-delivery-mirror` scope; source and copied
   JSON/text reports are written byte-identically
-- **Interactive simulation dashboards** (`interactive_dashboard.py`) — project-agnostic builder for self-contained Plotly dashboards with multi-view linked panels, live controls, and plaintext invariants. See [`AGENTS.md`](AGENTS.md#interactive-simulation-dashboard-interactive_dashboardpy).
+- **Interactive simulation dashboards** (`interactive_dashboard.py`) — project-agnostic builder for self-contained Plotly dashboards with multi-view linked panels, live controls, and plaintext invariants. HTML, JSON, and text use the same pinned build time when `SOURCE_DATE_EPOCH` is set. See [`AGENTS.md`](AGENTS.md#interactive-simulation-dashboard-interactive_dashboardpy).
 
 ## Architecture
 
@@ -43,7 +115,7 @@ graph TD
     subgraph ReportingModules["Reporting Modules"]
         PIPELINE_REP[report_generator.py<br/>Pipeline report generation]
         ERROR_AGG[error_aggregator.py<br/>Error collection & categorization]
-        EXEC_REP[executive_reporter.py<br/>Cross-project summaries]
+        EXEC_REP[_executive_renderers.py<br/>Cross-project summaries]
         DASHBOARD[_dashboard_matplotlib.py<br/>Visual dashboards]
         OUTPUT_ORG[output_organizer.py<br/>File organization]
     end
@@ -181,8 +253,8 @@ from pathlib import Path
 
 # Collect stage results
 stage_results = [
-    {'name': 'setup', 'exit_code': 0, 'duration': 2.5},
-    {'name': 'tests', 'exit_code': 0, 'duration': 45.2},
+    {"name": "setup", "exit_code": 0, "duration": 2.5},
+    {"name": "tests", "exit_code": 0, "duration": 45.2},
 ]
 
 # Generate report
@@ -190,7 +262,7 @@ report = generate_pipeline_report(
     stage_results=stage_results,
     total_duration=47.7,
     repo_root=Path("."),
-    test_results={'summary': {'total_tests': 878, 'total_passed': 878}},
+    test_results={"summary": {"total_tests": 878, "total_passed": 878}},
 )
 
 # Save in multiple formats
@@ -207,10 +279,10 @@ aggregator = get_error_aggregator()
 
 # Add errors during pipeline execution
 aggregator.add_error(
-    error_type='test_failure',
-    message='Test test_example failed',
-    stage='tests',
-    suggestions=['Review test output', 'Check test data'],
+    error_type="test_failure",
+    message="Test test_example failed",
+    stage="tests",
+    suggestions=["Review test output", "Check test data"],
 )
 
 # Generate error summary
@@ -257,9 +329,7 @@ print(f"Generated {len(dashboard_files)} dashboard and data files")
 from infrastructure.reporting import generate_multi_project_report
 
 # One-line executive reporting workflow
-files = generate_multi_project_report(
-    Path("."), ["project1", "project2"], Path("output/executive_summary")
-)
+files = generate_multi_project_report(Path("."), ["project1", "project2"], Path("output/executive_summary"))
 # Automatically generates:
 # - Executive summary (JSON, HTML, Markdown)
 # - Visual dashboards (PNG, PDF, HTML)
@@ -276,13 +346,13 @@ for fmt, path in files.items():
 from infrastructure.reporting import save_validation_report
 
 validation_results = {
-    'checks': {
-        'pdf_validation': True,
-        'markdown_validation': True,
-        'output_structure': False,
+    "checks": {
+        "pdf_validation": True,
+        "markdown_validation": True,
+        "output_structure": False,
     },
-    'recommendations': [
-        {'priority': 'high', 'issue': 'Missing output directories', 'action': '...'},
+    "recommendations": [
+        {"priority": "high", "issue": "Missing output directories", "action": "..."},
     ],
 }
 
@@ -451,3 +521,47 @@ CMaps are charged for each declared font construction; uncached direct font
 resource dictionaries remain unsupported. Incremental,
 encrypted, hybrid, Form, Type3 and pattern programs remain unsupported and blocked.
 These controls retain original PDF bytes and do not grant publication acceptance.
+
+`native_stage_child_completion.py` closes one actual fixed child after ToolAPI
+return under a fresh synchronous Source boundary. Private DATA validators keep
+every original Code/SDK/PID/request/process predicate. Complete Source/Git/SDK
+closure and final physical factory/registry checks precede child publication.
+No guard spans execution, accepts callbacks or yields reusable verification.
+Public independent verification APIs remain fresh; clocks and original signed
+failure outcomes retain authority.
+
+Paired Crossref verification checks its two filter records and held compiler
+output within one fresh complete Source interval. Private DATA comparisons
+retain every owner, process, physical library, declaration, launcher, environment
+and deadline predicate. They do not cache admission or span actual tool execution;
+each public verification and live callback still opens fresh Source custody.
+
+
+Native hosted transport accepts one declared matrix scope or the complete ordered
+public roster; each receipt must match that exact completed selection. Original
+cell evidence and transport directories include the cell at creation, so distinct
+original receipts never overwrite each other. The explicit `--native-cell-union`
+reader/handoff mode authenticates every declared cell through its real collector
+and holds each custodian under the same Source and deadline. It consumes every
+original receipt and rejects conflicting shared bytes. DATA selection helpers in
+`native_cell_selection.py` grant no native authority; the full union and complete
+profile validators remain mandatory before candidate publication.
+
+
+## Current Source Mermaid profile
+
+The current Source-owned profile admits exact Mermaid CLI 12.2.0 with the
+declared Root Node 24 engine and complete Source-pinned npm lock, installed
+package manifests and dependency-body inventory. Keep the installed KaTeX
+package version separate from independently inspected bundled ESM code;
+neither an inventory nor a version label grants native or release authority.
+
+Single and ordered Source 12.2 references retain the licensed Source fonts,
+default theme, white background, 1400x900 viewport, scale 1 and disabled Mermaid
+font embedding. Every original still requires actual Node 24 proof, live
+before/after library observations, independent paint/font/topology checks,
+finite pixel and storage budgets, process custody and the original clock.
+The historical 11.16.0 and 12.0.0 render profiles remain distinct; the current
+profile cannot enter the historical 12 path with weaker font obligations.
+The historical Office CLI observer explicitly refuses 12.2 before creating
+output evidence; current native consumers use the full Source-owned API.

@@ -1,7 +1,7 @@
 """Manuscript variable generation for the template_methods_paper exemplar.
 
 Reads:
-- ``docs/manuscript/config.yaml``                       — paper metadata
+- ``manuscript/config.yaml``                       — paper metadata
 - ``output/data/compiled_plans.json``               — per-example-method compiled plan summaries
 - ``output/reports/gate_report.json``                — validation-gate pass counts
 - ``output/reports/trust_chain_report.json``         — demo provenance-chain verification result
@@ -13,7 +13,7 @@ substitution via
 Domain ``src/`` (this file included) stays standalone — no ``infrastructure``
 import — per the same convention ``template_code_project`` documents; the
 project's one sanctioned exception is ``src/methods_dsl/_logging.py``,
-declared in ``docs/manuscript/layer_contract.yaml``.
+declared in ``manuscript/layer_contract.yaml``.
 
 Called exclusively by ``scripts/z_generate_manuscript_variables.py``
 (thin orchestrator).
@@ -60,28 +60,42 @@ def _build_timestamp() -> str:
 # ---------------------------------------------------------------------------
 
 
-def _config_path(project_root: Path) -> Path:
-    canonical = project_root / "docs" / "manuscript" / "config.yaml"
-    if canonical.is_file():
-        return canonical
-    return project_root / "manuscript" / "config.yaml"
-
-
 def _load_config(project_root: Path) -> dict[str, Any]:
-    config_path = _config_path(project_root)
+    config_path = project_root / "manuscript" / "config.yaml"
     if not config_path.exists():
         return {}
     with config_path.open("r") as f:
         return yaml.safe_load(f) or {}
 
 
-def _load_json_list(project_root: Path, name: str) -> list[dict[str, Any]]:
-    json_path = project_root / "output" / "data" / name
-    if not json_path.exists():
+class RequiredAnalysisInputUnavailable(FileNotFoundError):
+    """The strict manuscript generator reached its missing or empty analysis input."""
+
+    def __init__(self, path: Path, message: str, *, empty_sha256: str | None = None) -> None:
+        super().__init__(message)
+        self.path = path
+        self.empty_sha256 = empty_sha256
+
+
+def _load_compiled_plans(project_root: Path, *, required: bool) -> list[dict[str, Any]]:
+    json_path = project_root / "output" / "data" / "compiled_plans.json"
+    unavailable = (
+        f"Analysis outputs required but missing or empty: {json_path}. "
+        "Run projects/templates/template_methods_paper/scripts/methods_analysis.py first."
+    )
+    try:
+        raw = json_path.read_bytes()
+    except FileNotFoundError as error:
+        if required:
+            raise RequiredAnalysisInputUnavailable(json_path, unavailable) from error
         return []
-    with json_path.open("r") as f:
-        loaded: list[dict[str, Any]] = json.load(f)
-        return loaded
+    loaded: list[dict[str, Any]] = json.loads(raw.decode("utf-8"))
+    if required:
+        if not isinstance(loaded, list) or any(not isinstance(row, dict) for row in loaded):
+            raise ValueError(f"Compiled plans must contain a JSON array of objects: {json_path}")
+        if not loaded:
+            raise RequiredAnalysisInputUnavailable(json_path, unavailable, empty_sha256=hashlib.sha256(raw).hexdigest())
+    return loaded
 
 
 def _load_json_report(project_root: Path, name: str) -> dict[str, Any]:
@@ -94,7 +108,7 @@ def _load_json_report(project_root: Path, name: str) -> dict[str, Any]:
 
 
 def _compute_config_hash(project_root: Path) -> str:
-    config_path = _config_path(project_root)
+    config_path = project_root / "manuscript" / "config.yaml"
     if not config_path.exists():
         return "N/A"
     return hashlib.sha256(config_path.read_bytes()).hexdigest()[:CONFIG_HASH_LENGTH]
@@ -127,7 +141,7 @@ def generate_variables(project_root: Path, *, require_analysis_outputs: bool = F
 
     Args:
         project_root: Root directory of the methods-paper project (the
-            directory containing ``docs/manuscript/`` and ``output/``).
+            directory containing ``manuscript/`` and ``output/``).
         require_analysis_outputs: When True, raise if
             ``output/data/compiled_plans.json`` is missing or empty.
 
@@ -137,13 +151,7 @@ def generate_variables(project_root: Path, *, require_analysis_outputs: bool = F
         :func:`infrastructure.rendering.manuscript_injection.write_resolved_manuscript_tree`.
     """
     config = _load_config(project_root)
-    plans = _load_json_list(project_root, "compiled_plans.json")
-    if require_analysis_outputs and not plans:
-        json_path = project_root / "output" / "data" / "compiled_plans.json"
-        raise FileNotFoundError(
-            f"Analysis outputs required but missing or empty: {json_path}. "
-            "Run projects/templates/template_methods_paper/scripts/methods_analysis.py first."
-        )
+    plans = _load_compiled_plans(project_root, required=require_analysis_outputs)
     gate_report = _load_json_report(project_root, "gate_report.json")
     trust_report = _load_json_report(project_root, "trust_chain_report.json")
     artifact_counts = _count_output_artifacts(project_root)

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import platform
+import shutil
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
@@ -10,11 +13,13 @@ from typing import TYPE_CHECKING, Any, Iterator
 from infrastructure.core.files.secure_write import atomic_write_bytes_confined
 from infrastructure.project.public_acceptance_evidence import write_json
 from infrastructure.project.public_reference_git import remaining
+from infrastructure.rendering.combined_native_commands import PANDOC_HTML_WRITER
 from infrastructure.reporting.native_crossref_filter import SourceCrossrefFilter, prepare_source_crossref_filter
 from infrastructure.reporting.native_format_acceptance_contracts import create_private_native_directory
 from infrastructure.reporting.native_environment_custody import loader_environment_injections, value_commitment
 from infrastructure.reporting.native_loader_build import CompiledNativeLoader
 from infrastructure.reporting.native_loader_observation import NativeLoaderObservation
+from infrastructure.reporting.native_source_provider_bootstrap import format_selected_sdk_native_script
 from infrastructure.reporting.native_tool_producer import current_native_producer_operation
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
 
@@ -25,6 +30,16 @@ SCHEMA = "template-source-crossref-two-invocation-declaration-v1"
 LEG_SCHEMA = "template-source-owned-crossref-paired-filter-leg-v1"
 PARENT_SCHEMA = "template-source-crossref-paired-parent-v1"
 _KEY = object()
+_COMBINED_RENDER_PAIR_CEILING_SECONDS = 1800.0
+
+
+def crossref_pair_ceiling_seconds(purpose: str, output_format: str) -> float:
+    """Select the finite Linux paired execution budget for this Source role."""
+    from infrastructure.reporting.native_pdf_citation_runtime import NATIVE_OBSERVATION_CEILING_SECONDS
+
+    if purpose == "source-renderer" and output_format in {"latex", PANDOC_HTML_WRITER}:
+        return _COMBINED_RENDER_PAIR_CEILING_SECONDS
+    return NATIVE_OBSERVATION_CEILING_SECONDS
 
 
 def pair_launcher(root: Path, declaration: dict[str, Any], python: str, output_format: str) -> bytes:
@@ -32,8 +47,9 @@ def pair_launcher(root: Path, declaration: dict[str, Any], python: str, output_f
     slots = [(str(root / item["launcher"]["path"]), item["launcher"]["sha256"]) for item in declaration["slots"]]
     directory = str(root / declaration["directory"])
     injections = declaration["parent_loader"]["environment_injections"]
-    return (
-        f"#!{python} -I\nimport hashlib,json,os,stat,sys,time\n"
+    return format_selected_sdk_native_script(
+        python,
+        "import hashlib,json,os,stat,sys,time\n"
         f"if sys.argv[1:]!={[output_format]!r}: raise ValueError('actual paired filter format differs')\n"
         f"deadline={declaration['deadline_monotonic']!r}\n"
         "if time.monotonic()>=deadline: raise TimeoutError('paired filter original clock exhausted')\n"
@@ -54,7 +70,7 @@ def pair_launcher(root: Path, declaration: dict[str, Any], python: str, output_f
         "stream.write(claim);stream.flush();os.fsync(stream.fileno())\n"
         " except BaseException: raise\n"
         "finally: os.close(directory_fd)\n"
-        f"injections={injections!r}\n"
+        f"injections={dict(sorted(injections.items()))!r}\n"
         "selected=injections if slot==1 else {}\n"
         "present={key for key in os.environ if key in injections or key=='LD_PRELOAD' "
         "or key.startswith('DYLD_') or key.startswith('TEMPLATE_LOADER_')}\n"
@@ -76,8 +92,8 @@ def pair_launcher(root: Path, declaration: dict[str, Any], python: str, output_f
         "hashlib.sha256(body).hexdigest()!=expected: "
         "raise ValueError('paired filter selected Source launcher changed')\n"
         "if time.monotonic()>=deadline: raise TimeoutError('paired filter admission exhausted original clock')\n"
-        "exec(compile(body,path,'exec'),{'__name__':'__main__','__file__':path})\n"
-    ).encode()
+        "exec(compile(body,path,'exec'),{'__name__':'__main__','__file__':path})\n",
+    )
 
 
 def validate_pair_leg(
@@ -89,7 +105,7 @@ def validate_pair_leg(
     reader: SnapshotReader,
 ) -> str:
     """A DATA predicate; its caller must authenticate the actual parent/child."""
-    from infrastructure.reporting.native_format_acceptance_validation import _file
+    from infrastructure.reporting.native_format_acceptance_evidence import _file
 
     if set(value) != {"declaration", "launcher", "slot", "claim"} or type(value["slot"]) is not int:
         raise ValueError("paired filter invocation lacks its exact fixed fieldset/ordinal")
@@ -174,7 +190,7 @@ def validate_pair_leg(
         ):
             raise ValueError("paired filter changed the complete two-slot Source selection")
     implementation = _file(spec["implementation"], reader).json_object()
-    python = implementation["runtime_environment"]["python_executable"]
+    python = implementation["runtime_environment"]["python_launcher"]
     original_root = Path(spec["source"]["current_mirror"]["root"])
     parent_launcher = _file(value["launcher"], reader)
     if parent_launcher.relative != (
@@ -208,7 +224,7 @@ def validate_pair_parent_environment(
     value: dict[str, Any], parent_tool: dict[str, Any], reader: SnapshotReader
 ) -> None:
     """Link the checked child handoff to its separately authenticated actual parent."""
-    from infrastructure.reporting.native_format_acceptance_validation import _file
+    from infrastructure.reporting.native_format_acceptance_evidence import _file
 
     pair = _file(value["declaration"], reader).json_object()
     selected = pair["parent_loader"]
@@ -236,7 +252,7 @@ def validate_pair_parent_environment(
 
 def parent_observation(binding: dict[str, str], reader: SnapshotReader) -> dict[str, Any]:
     """Read the retained observed leg; this DATA helper grants no authority."""
-    from infrastructure.reporting.native_format_acceptance_validation import _file
+    from infrastructure.reporting.native_format_acceptance_evidence import _file
 
     raw = _file(binding, reader).json_object()
     if raw.get("schema_version") == PARENT_SCHEMA:
@@ -264,19 +280,52 @@ class SourceCrossrefPair:
         *,
         key: object,
         parent_loader: NativeLoaderObservation,
+        observation_ceiling_seconds: float,
+        _enclosing_guard: bool = False,
     ) -> None:
         if key is not _KEY:
             raise ValueError("paired filter requires its actual Source preparation")
         self.filters, self.reader = filters, reader
         self.declaration, self.launcher = declaration, launcher
         self.parent_loader = parent_loader
+        self.observation_ceiling_seconds = observation_ceiling_seconds
         self.owner = current_native_producer_operation()
         self.deadline = filters[0].deadline
         self.environment = dict(filters[0].environment)
         self.completed: list[dict[str, str]] = []
-        self.verify()
+        self._observed_parent_tool: dict[str, str] | None = None
+        if _enclosing_guard:
+            self._verify_data()
+        else:
+            self.verify()
 
     def verify(self) -> None:
+        remaining(self.deadline)
+        owner = self.owner
+        if owner is None:
+            raise ValueError("paired filter lost its genuine live Source owner")
+        with owner._verification_guard(self.reader, run_id=owner.run_id, deadline=self.deadline):
+            self._verify_data()
+
+    def _verify_data(self) -> None:
+        """Verify the live loader selection or the authenticated closed parent."""
+        self._verify_source_data()
+        if self._observed_parent_tool is None:
+            loader = self.reader.read(self.declaration["path"]).json_object()["parent_loader"]
+            if loader != _parent_loader_selection(self.parent_loader):
+                raise ValueError("paired filter changed its exact Source-selected parent audit overlay")
+        else:
+            from infrastructure.reporting.native_format_acceptance_evidence import _file
+
+            process = _file(self._observed_parent_tool, self.reader).json_object()
+            validate_pair_parent_environment(
+                {"declaration": self.declaration, "launcher": self.launcher, "slot": 1},
+                process,
+                self.reader,
+            )
+
+    def _verify_source_data(self) -> None:
+        """Check the fixed Source, compiler, declaration and filter records."""
         remaining(self.deadline)
         if (
             self.owner is None
@@ -284,7 +333,6 @@ class SourceCrossrefPair:
             or self.owner.owner_pid != os.getpid()
         ):
             raise ValueError("paired filter lost its genuine live Source owner")
-        self.owner.verify(self.reader, run_id=self.owner.run_id, deadline=self.owner.deadline)
         if any(
             item.owner is not self.owner or item.deadline != self.deadline or item.environment != self.environment
             for item in self.filters
@@ -298,25 +346,35 @@ class SourceCrossrefPair:
             or self.parent_loader.compiled.owner is not self.owner
         ):
             raise ValueError("paired filter lost its concrete Source parent loader")
-        self.parent_loader.compiled.verify(deadline=self.deadline)
-        loader = self.reader.read(self.declaration["path"]).json_object()["parent_loader"]
-        if loader != _parent_loader_selection(self.parent_loader):
-            raise ValueError("paired filter changed its exact Source-selected parent audit overlay")
+        self.parent_loader.compiled._verify_data(deadline=self.deadline)
         for item in self.filters:
-            item.verify()
+            item._verify_data()
 
     def observe(self, slot: int, live: NativeLiveToolProcess) -> None:
         self.verify()
         if slot != len(self.completed) or slot not in (0, 1):
             raise ValueError("paired filter requires exactly two sequential actual native invocations")
-        self.filters[slot].observe(live)
+        self.filters[slot].observe(live, _preverified=True)
 
     def finish(self, slot: int, parent_tool: dict[str, str]) -> None:
-        self.verify()
-        if slot != len(self.completed) or slot not in (0, 1):
-            raise ValueError("paired filter cannot repeat or substitute a completed actual parent")
-        self.completed.append(self.filters[slot].finish(parent_tool))
-        self.verify()
+        remaining(self.deadline)
+        owner = self.owner
+        if owner is None:
+            raise ValueError("paired filter lost its genuine live Source owner")
+        with owner._verification_guard(self.reader, run_id=owner.run_id, deadline=self.deadline):
+            if slot != len(self.completed) or slot not in (0, 1):
+                raise ValueError("paired filter cannot repeat or substitute a completed actual parent")
+            if slot == 0:
+                self._verify_data()
+            else:
+                # ToolAPI has reaped the observed parent and released its loader
+                # descriptor. Admit the actual ToolAPI record before closing.
+                self._verify_source_data()
+            completed = self.filters[slot]._finish_data(parent_tool)
+            if slot == 1:
+                self._observed_parent_tool = dict(parent_tool)
+            self.completed.append(completed)
+            self._verify_data()
 
 
 @contextmanager
@@ -327,22 +385,60 @@ def prepare_source_crossref_pair(
     reader: SnapshotReader,
     *,
     env: dict[str, str],
-    deadline: float,
+    deadline: float | None = None,
     output_format: str,
     compiled: CompiledNativeLoader,
     purpose: str,
 ) -> Iterator[SourceCrossrefPair]:
     """Prepare both genuine child slots before either actual parent Popen."""
+    from infrastructure.reporting.native_pdf_citation_runtime import file_observation
+
     owner = current_native_producer_operation()
     if owner is None:
         raise ValueError("paired filter preparation requires the actual Source producer")
-    owner.verify(reader, run_id=owner.run_id, deadline=owner.deadline)
     create_private_native_directory(root, directory)
+    preobserved_archives: list[dict[str, str] | None] = [None, None]
+    if platform.system() == "Linux":
+        from infrastructure.reporting.native_crossref_archive import observe_crossref_provider_archive
+        from infrastructure.reporting.native_document_provider_contracts import PIN_SOURCE, select_document_tool
+
+        selected = shutil.which("pandoc-crossref", path=env.get("PATH"))
+        if selected is None:
+            raise ValueError("filter lacks its independently nominated current crossref executable")
+        crossref = file_observation(Path(selected).resolve(strict=True))
+        pin_source = owner.source.current_source_reader.read(PIN_SOURCE)
+        host = {"system": platform.system(), "machine": platform.machine()}
+        pin = select_document_tool(pin_source.content, host, "crossref")
+        archive_root = env.get("RUNNER_TEMP")
+        if not archive_root or not Path(archive_root).is_absolute():
+            raise ValueError(
+                "Source native Linux filter lacks the actual prepared provider archive directory nomination"
+            )
+        archive_path = Path(archive_root) / "template-acceptance-document-archives" / pin["asset"]
+        for index in range(2):
+            slot_dir = directory / ("slot-" + str(index))
+            create_private_native_directory(root, slot_dir)
+            preobserved_archives[index] = observe_crossref_provider_archive(
+                owner.source,
+                slot_dir / "provider-archive",
+                archive_path,
+                Path(crossref["path"]),
+                reader,
+                deadline=owner.deadline,
+            )
+    # Start one shared clock after static archive admission. It covers both
+    # actual Pandoc/Crossref legs and the closing custody checks.
+    observation_ceiling = crossref_pair_ceiling_seconds(purpose, output_format)
+    pair_deadline = min(owner.deadline, time.monotonic() + observation_ceiling)
+    if deadline is not None:
+        remaining(deadline)
+        pair_deadline = min(pair_deadline, deadline)
     with ExitStack() as stack:
-        compiled.verify(deadline=deadline)
         leaf = compiled.directory / ("callbacks-" + purpose)
         create_private_native_directory(root, leaf)
-        observer = NativeLoaderObservation(compiled, leaf, purpose=purpose, deadline=deadline)
+        observer = NativeLoaderObservation(
+            compiled, leaf, purpose=purpose, deadline=pair_deadline, _enclosing_guard=True
+        )
         stack.callback(observer.socket_directory.cleanup)
         stack.callback(observer.abort)
         filters = tuple(
@@ -353,8 +449,10 @@ def prepare_source_crossref_pair(
                     scope,
                     reader,
                     env=env,
-                    deadline=deadline,
+                    deadline=pair_deadline,
                     output_format=output_format,
+                    preobserved_provider_archive=preobserved_archives[index],
+                    _enclosing_guard=True,
                 )
             )
             for index in range(2)
@@ -368,13 +466,13 @@ def prepare_source_crossref_pair(
             "directory": directory.relative_to(root).as_posix(),
             "source_binding": [owner.source.reference.commit, owner.source.reference.source_identity],
             "owner_pid": owner.owner_pid,
-            "deadline_monotonic": deadline,
+            "deadline_monotonic": pair_deadline,
             "slots": [{"specification": item.declaration, "launcher": item.launcher} for item in filters],
             "parent_loader": _parent_loader_selection(observer),
         }
         declaration = write_json(root, directory / "invocations.json", declaration_data)
         implementation = reader.read(filters[0].declaration["path"]).json_object()["implementation"]
-        python = reader.read(implementation["path"]).json_object()["runtime_environment"]["python_executable"]
+        python = reader.read(implementation["path"]).json_object()["runtime_environment"]["python_launcher"]
         launcher_path = directory / "source-crossref-pair"
         atomic_write_bytes_confined(
             root, launcher_path, pair_launcher(root, declaration_data, python, output_format), mode=0o700
@@ -383,10 +481,19 @@ def prepare_source_crossref_pair(
         launcher = {"path": observed.relative, "sha256": observed.sha256}
         for slot, item in enumerate(filters):
             item.pair_invocation = {"declaration": declaration, "launcher": launcher, "slot": slot}
-        pair = SourceCrossrefPair(
-            (filters[0], filters[1]), reader, declaration, launcher, key=_KEY, parent_loader=observer
-        )
+        with owner._verification_guard(reader, run_id=owner.run_id, deadline=pair_deadline):
+            pair = SourceCrossrefPair(
+                (filters[0], filters[1]),
+                reader,
+                declaration,
+                launcher,
+                key=_KEY,
+                parent_loader=observer,
+                observation_ceiling_seconds=observation_ceiling,
+                _enclosing_guard=True,
+            )
         yield pair
-        pair.verify()
+        with owner._verification_guard(reader, run_id=owner.run_id, deadline=pair_deadline):
+            pair._verify_data()
         if len(pair.completed) != 2:
             raise ValueError("Source paired filter did not complete exactly two genuine parent/child invocations")

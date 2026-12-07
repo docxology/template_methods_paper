@@ -10,10 +10,15 @@ Pipeline reporting, error aggregation, and executive dashboard generation.
 ## Pipeline Reports (`pipeline_report_model.py`, `pipeline_io.py`)
 
 ```python
+from pathlib import Path
+
 from infrastructure.reporting import (
-    generate_pipeline_report, save_pipeline_report,
-    save_validation_report, save_test_results,
-    save_performance_report, save_error_summary,
+    generate_pipeline_report,
+    save_pipeline_report,
+    save_validation_report,
+    save_test_results,
+    save_performance_report,
+    save_error_summary,
 )
 from infrastructure.reporting.report_generator import generate_test_report
 
@@ -32,7 +37,12 @@ report = generate_pipeline_report(
 save_pipeline_report(report, output_dir)
 
 # Individual report sections
-test_report = generate_test_report(test_data)
+test_report = generate_test_report(
+    infra_results=infra_test_data,
+    project_results=project_test_data,
+    repo_root=Path("."),
+    project_root=Path("projects/templates/template_code_project"),
+)
 saved_files = save_validation_report(validation_data, output_dir)
 ```
 
@@ -40,8 +50,10 @@ saved_files = save_validation_report(validation_data, output_dir)
 
 ```python
 from infrastructure.reporting import (
-    ErrorAggregator, ErrorEntry,
-    get_error_aggregator, reset_error_aggregator,
+    ErrorAggregator,
+    ErrorEntry,
+    get_error_aggregator,
+    reset_error_aggregator,
 )
 
 # Singleton aggregator
@@ -58,12 +70,15 @@ saved = aggregator.save_report(output_dir)
 reset_error_aggregator()
 ```
 
-## Executive Summaries (`executive_reporter.py`)
+## Executive Summaries (`_executive_models.py`, `_executive_collectors.py`, `_executive_renderers.py`)
 
 ```python
 from infrastructure.reporting import (
-    generate_executive_summary, save_executive_summary,
-    collect_project_metrics, ProjectMetrics, ExecutiveSummary,
+    generate_executive_summary,
+    save_executive_summary,
+    collect_project_metrics,
+    ProjectMetrics,
+    ExecutiveSummary,
 )
 
 # Generate cross-project executive summary
@@ -107,12 +122,10 @@ save_test_report_to_files(results, output_path)
 ```python
 from infrastructure.reporting import (
     collect_output_statistics,
-    log_output_summary,
     write_output_statistics_reports,
 )
 
-stats = collect_output_statistics(output_dir)
-log_output_summary(stats)
+stats = collect_output_statistics(repo_root, "templates/my_project", enabled_formats=("pdf",))
 write_output_statistics_reports(output_dir, stats)
 ```
 
@@ -133,6 +146,7 @@ files = generate_multi_project_report(
 
 ```python
 from infrastructure.reporting.markdown_formatter import run_test_summary_generation
+
 run_test_summary_generation()
 ```
 
@@ -140,6 +154,7 @@ run_test_summary_generation()
 
 ```python
 from infrastructure.reporting.manuscript_overview import generate_manuscript_overview
+
 overview = generate_manuscript_overview(pdf_path, output_dir, project_name)
 ```
 
@@ -147,5 +162,6 @@ overview = generate_manuscript_overview(pdf_path, output_dir, project_name)
 
 ```python
 from infrastructure.reporting.coverage_parser import extract_coverage_percentage
+
 passed, pct = extract_coverage_percentage(stdout_text, coverage_json_paths)
 ```

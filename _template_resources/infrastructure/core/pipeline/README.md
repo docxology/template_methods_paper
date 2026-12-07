@@ -38,8 +38,8 @@ Pipeline execution, summary, tracking, and multi-project orchestration helpers.
   fail-closed Git-shippable filtering; explicitly resolved non-template
   lifecycle projects may use stable-local mode without claiming Git
   shippability. Manifests persist the selected mode, validators compare it with
-  the lifecycle-authorized mode, and legacy manifests without the field retain
-  the strict Git-shippable interpretation. Manifest readers share an exact schema
+  the lifecycle-authorized mode. Every manifest requires the field; omission
+  fails validation. Manifest readers share an exact schema
   parser (canonical POSIX `output/...` paths, complete typed fields, lowercase
   SHA-256 values), and validation rejects duplicates, omitted stable artifacts,
   or entries outside the lifecycle-authorized inventory. Both modes exclude
@@ -71,6 +71,14 @@ Shared verification retains its exact `infra_tests` selection, stage rows, and
 typed outcomes in the public result and summary. An infrastructure child exit
 2 remains visible beside aggregate exit 1; contradictory shared claims fail.
 
+Project and public Source identities exclude the declared producers’ exact
+`lean/.lake` and `formal/lean/.lake` build roots only beside their respective
+physical `lakefile.lean` declaration. The same classification is shared
+by pipeline, project, and Root fingerprints. Lean implementation files,
+`lake-manifest.json`, and `lean-toolchain` remain Source; unrelated nested
+`.lake` directories remain authored inputs. Git ignore or forced tracking does
+not change this boundary, and symbolic declaration/ancestor paths are refused.
+
 Cache and resume identities include the stage's effective `FORMAL_JAVA_BIN`,
 `PANDOC_PATH`, and `LATEX_COMPILER` selections, declared Lean/Lake pins, and
 installed elan backend bytes. Fingerprinting reads bounded regular files and
@@ -89,7 +97,36 @@ uv run python scripts/maintenance/refresh_artifact_manifests.py \
   --project templates/template_code_project
 ```
 
+## Executor logging and runtime identity
+
+Construction acquires executor-owned file handlers. `execute_pipeline()` and
+`execute_plan()` release them on every exit; preview-only and direct-stage
+callers must close the executor themselves, including when an assertion or
+operation fails:
+
+```python
+from contextlib import closing
+
+with closing(PipelineExecutor(config)) as executor:
+    stage_names = executor.preview_stage_names()
+```
+
+Overlapping executors share a module-level logging lease. Closing one leaves
+the surviving owners' DEBUG logging intact; only the last owner restores the
+level observed before the first lease. Unrelated handlers are never reset.
+
+Runtime package identities freshly observe standard-library distribution
+metadata, including `METADATA` and `PKG-INFO`, without a persistent metadata
+cache. Missing required metadata headers retain the current standard-library
+semantics rather than receiving an invented package version.
+
 ## See Also
 
 - [`AGENTS.md`](AGENTS.md)
 - [`../README.md`](../README.md)
+
+`PipelineExecutor.execute_pipeline(deadline_monotonic=...)` composes an
+existing absolute supervising deadline with the frozen plan budget, including
+the previewed-plan path. Waiting, execution and cleanup never restart that
+outer work clock. Auxiliary copied-source children carry the parent's original
+deadline into this public entry point.

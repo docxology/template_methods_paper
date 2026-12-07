@@ -11,17 +11,24 @@ PUBLICATION_TEXT_SUFFIXES: frozenset[str] = frozenset(
 _MACHINE_HOME_RE = re.compile(r"(?:/Users|/home)/[^/\s\"'<>]+")
 
 
+def sanitize_machine_local_text(text: str) -> str:
+    """Normalize publication text before its bytes are hashed or written."""
+    return _MACHINE_HOME_RE.sub("<home>", text)
+
+
 def sanitize_machine_local_paths(root: Path) -> tuple[Path, ...]:
     """Replace machine-local home prefixes in text artifacts under ``root``.
 
     The replacement preserves the remainder of each path, so diagnostics stay
     useful while checked publication evidence remains clone-independent.
-    Unreadable or non-UTF-8 files are left untouched.
+    Hidden runtime state, unreadable files and non-UTF-8 files are left untouched.
     """
     if not root.is_dir() or root.is_symlink():
         return ()
     changed: list[Path] = []
     for path in sorted(root.rglob("*")):
+        if any(part.startswith(".") for part in path.relative_to(root).parts):
+            continue
         if path.is_symlink() or not path.is_file():
             continue
         if path.suffix.lower() not in PUBLICATION_TEXT_SUFFIXES:
@@ -30,7 +37,7 @@ def sanitize_machine_local_paths(root: Path) -> tuple[Path, ...]:
             original = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        sanitized = _MACHINE_HOME_RE.sub("<home>", original)
+        sanitized = sanitize_machine_local_text(original)
         if sanitized == original:
             continue
         path.write_text(sanitized, encoding="utf-8")
@@ -38,4 +45,8 @@ def sanitize_machine_local_paths(root: Path) -> tuple[Path, ...]:
     return tuple(changed)
 
 
-__all__ = ["PUBLICATION_TEXT_SUFFIXES", "sanitize_machine_local_paths"]
+__all__ = [
+    "PUBLICATION_TEXT_SUFFIXES",
+    "sanitize_machine_local_paths",
+    "sanitize_machine_local_text",
+]

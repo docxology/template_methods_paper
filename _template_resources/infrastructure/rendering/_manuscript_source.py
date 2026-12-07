@@ -3,26 +3,41 @@
 from __future__ import annotations
 
 import os
-import re
 import stat
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from infrastructure.core.pipeline.hydration_recovery import HydrationRecoveryEvidence
 
 from infrastructure.core.exceptions import TemplateError, ValidationError
+from infrastructure.core.files.portability import sanitize_machine_local_text
+from infrastructure.core.files.secure_write import atomic_write_bytes_confined, read_bytes_confined
 from infrastructure.core.logging.constants import BANNER_WIDTH
 from infrastructure.core.logging.diagnostic import DiagnosticReporter, DiagnosticSeverity
 from infrastructure.core.logging.utils import get_logger, log_success
-from infrastructure.core.project_paths import resolve_source_manuscript_dir
+from infrastructure.validation.content.manuscript_config import (
+    is_project_resolved,
+    unresolved_config_text_tokens,
+    unresolved_config_tokens,
+)
 from infrastructure.core.progress import SubStageProgress
-from infrastructure.transmission.transmission_bookends import is_transmission_bookend
+from infrastructure.core.project_paths import resolve_source_manuscript_dir
 from infrastructure.rendering import RenderManager
-from infrastructure.rendering.latex_validation import validate_preamble_packages
-from infrastructure.rendering.latex_validation import ValidationReport
+from infrastructure.rendering.latex_validation import ValidationReport, validate_preamble_packages
+from infrastructure.transmission.transmission_bookends import is_transmission_bookend
 
 logger = get_logger(__name__)
 
 _ACCESSIBLE_BEAMER_OVERFLOW_CODE = "slides.density.beamer-overflow"
+
+# Separate, finite allowance for source/runtime admission and content
+# fingerprinting performed by `launch_analysis_script` before the hydration
+# child exists. Measured at 57.9 s on a hosted runner (run 41887373712) and a few
+# seconds locally. Keeping it out of the work budget means admission can never
+# eat the child's time; keeping it finite keeps the whole call bounded.
+HYDRATION_ADMISSION_ALLOWANCE_SECONDS = 300.0
 
 
 def _is_provisional_pre_aux_slide_overflow(manager: RenderManager, error: TemplateError) -> bool:
@@ -52,75 +67,6 @@ def _is_provisional_pre_aux_slide_overflow(manager: RenderManager, error: Templa
     )
 
 
-GENERATED_ORDERING_MARKER = "# Generated manuscript ordering"
-"""Marker a generator writes when it owns the injected manuscript ordering."""
-
-PROJECT_RESOLVED_MARKER = "# Project-resolved config"
-"""Explicit opt-in marker: this injected config is the project's own artifact."""
-
-# ``{{UPPER_SNAKE}}`` is the canonical project hydration token, the same shape
-# as :data:`infrastructure.rendering.manuscript_injection._TOKEN_RE`.
-_CONFIG_TOKEN_RE = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
-
-# A token inside a backtick code span is prose *about* the token syntax, not a
-# hydration target — ``template_gold_refinement``'s config documents "Resolve
-# `{{TOKEN}}` placeholders into output/manuscript/". Those spans are stripped
-# before scanning so documenting the contract can never fail a render. Same
-# rationale as ``manuscript_injection.EXCLUDED_DOC_FILENAMES`` for markdown.
-_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
-
-
-def has_generated_manuscript_ordering(config_path: Path) -> bool:
-    """Return True when an injected config owns generated manuscript ordering."""
-    if not config_path.is_file():
-        return False
-    return GENERATED_ORDERING_MARKER in config_path.read_text(encoding="utf-8")
-
-
-def unresolved_config_tokens(config_path: Path) -> list[str]:
-    """Return the sorted unique ``{{UPPER_SNAKE}}`` tokens still present in *config_path*.
-
-    Backtick code spans are stripped first (see :data:`_CODE_SPAN_RE`), so a
-    config that *documents* the token syntax reports no unresolved tokens.
-    """
-    if not config_path.is_file():
-        return []
-    text = _CODE_SPAN_RE.sub("", config_path.read_text(encoding="utf-8"))
-    return sorted({match.group(1) for match in _CONFIG_TOKEN_RE.finditer(text)})
-
-
-def is_project_resolved(config_path: Path, source_config_path: Path | None = None) -> bool:
-    """Return whether the injected ``config.yaml`` is a project-owned artifact.
-
-    A project generator may substitute ``{{TOKEN}}`` values into
-    ``output/manuscript/config.yaml``; that resolved file is authoritative and
-    must not be clobbered by the tracked source template. Three branches claim
-    ownership:
-
-    1. :data:`GENERATED_ORDERING_MARKER` — the original marker behaviour,
-       unchanged;
-    2. :data:`PROJECT_RESOLVED_MARKER` — an explicit opt-in for generators that
-       do not reorder the manuscript;
-    3. inference — the tracked source still carries hydration tokens that the
-       injected copy has resolved.
-
-    Branch 3 is deliberately narrow: it fires only when the source itself is a
-    token template, so a project that merely hand-edits its injected config
-    still receives the source refresh it has always received.
-    """
-    if not config_path.is_file():
-        return False
-    text = config_path.read_text(encoding="utf-8")
-    if GENERATED_ORDERING_MARKER in text or PROJECT_RESOLVED_MARKER in text:
-        return True
-    if source_config_path is None:
-        return False
-    source_tokens = set(unresolved_config_tokens(source_config_path))
-    if not source_tokens:
-        return False
-    return bool(source_tokens - set(unresolved_config_tokens(config_path)))
-
-
 def verify_config_tokens_resolved(config_path: Path) -> None:
     """Fail closed when a hydration token survives into the config the render consumes.
 
@@ -146,6 +92,19 @@ def verify_config_tokens_resolved(config_path: Path) -> None:
     )
 
 
+def _refresh_normalized_auxiliary(project_root: Path, source: Path, destination: Path) -> None:
+    """Apply hydration's normalization without translating authored newlines."""
+    content = read_bytes_confined(project_root, source).decode("utf-8")
+    if source.name == "config.yaml":
+        tokens = unresolved_config_text_tokens(content)
+        if tokens:
+            raise ValidationError(
+                "unresolved {{TOKEN}} placeholder(s) before config normalization: " + ", ".join(tokens)
+            )
+    normalized = sanitize_machine_local_text(content).encode("utf-8")
+    atomic_write_bytes_confined(project_root, destination, normalized)
+
+
 def resolve_manuscript_dir(project_root: Path) -> Path:
     """Return the manuscript directory to render from.
 
@@ -168,12 +127,12 @@ def resolve_manuscript_dir(project_root: Path) -> Path:
                         cfg_dst,
                     )
                 else:
-                    _shutil.copy2(cfg_src, cfg_dst)
+                    _refresh_normalized_auxiliary(project_root, cfg_src, cfg_dst)
                     logger.info(f"Refreshed config.yaml in injected manuscript: {cfg_dst}")
             preamble_src = source_dir / "preamble.md"
             if preamble_src.is_file():
                 preamble_dst = injected_dir / preamble_src.name
-                _shutil.copy2(preamble_src, preamble_dst)
+                _refresh_normalized_auxiliary(project_root, preamble_src, preamble_dst)
                 logger.info(f"Refreshed {preamble_src.name} in injected manuscript: {preamble_dst}")
             for bib in sorted(source_dir.glob("*.bib")):
                 bib_dst = injected_dir / bib.name
@@ -186,72 +145,46 @@ def resolve_manuscript_dir(project_root: Path) -> Path:
     return source_dir
 
 
-def run_override_script(project_root: Path, override_script: Path) -> int:
-    """Run an admitted custom renderer within one bounded descendant lifetime."""
-    import math
-
-    from infrastructure.core.execution_boundary import run_bounded_subprocess
-    from infrastructure.core.runtime._python_env import build_analysis_script_cmd_and_env
-    from infrastructure.core.runtime.python_binding import AnalysisRuntimeUnavailable
-
-    logger.info("Found custom render override: %s", override_script.name)
-    root = Path(__file__).absolute().parents[2]
-    try:
-        timeout = float(os.environ.get("MANUSCRIPT_HYDRATION_TIMEOUT", "300"))
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("Custom render timeout must be positive finite")
-        cmd, env = build_analysis_script_cmd_and_env(override_script, project_root, root)
-    except AnalysisRuntimeUnavailable as exc:
-        logger.error("Custom render runtime unavailable; prepare it explicitly: %s", exc)
-        return 75
-    except (OSError, ValueError) as exc:
-        logger.error("Invalid custom renderer invocation: %s", exc)
-        return 2
-    result = run_bounded_subprocess(cmd, cwd=project_root, env=env, timeout=timeout, capture_output=False)
-    original = result.original_returncode
-    code = (
-        130
-        if original in {130, -2} or result.returncode == 130
-        else 124
-        if result.timed_out or original == 124
-        else original
-        if original is not None and original != 0
-        else result.returncode
-    )
-    if code == 0:
-        log_success("Custom PDF rendering completed successfully", logger)
-    else:
-        logger.error(
-            "Custom PDF renderer failed (original child exit %s, outcome %s): %s", original, code, result.command_error
-        )
-    return code
-
-
 def run_manuscript_variable_script(
     project_root: Path,
     template_repo_root: Path | None = None,
 ) -> int:
     """Hydrate project manuscript variables before rendering, when available."""
+    return run_manuscript_hydration(project_root, template_repo_root)
+
+
+def run_manuscript_hydration(
+    project_root: Path,
+    template_repo_root: Path | None = None,
+    *,
+    recovery_evidence: HydrationRecoveryEvidence | None = None,
+) -> int:
+    """Run the original hydration and optionally retain its audited recovery evidence."""
     import math
     import os
     import time
 
     from infrastructure.core.analysis_launch import launch_analysis_script
+    from infrastructure.core.pipeline.hydration_recovery import HYDRATION_SCRIPT, HYDRATION_STAGE_KEY
     from infrastructure.core.pipeline.outcomes import RunResult
     from infrastructure.core.runtime._python_env import build_analysis_script_cmd_and_env
     from infrastructure.core.runtime.python_binding import AnalysisRuntimeUnavailable
 
-    script = project_root / "scripts" / "z_generate_manuscript_variables.py"
+    script = project_root / HYDRATION_SCRIPT
     if not os.path.lexists(script):
         return 0
 
-    started = time.monotonic()
     root = template_repo_root or Path(__file__).absolute().parents[2]
     env = os.environ.copy()
+    if recovery_evidence is not None:
+        # The standalone attempt owns a new receipt namespace, even if the caller
+        # inherited a full pipeline's run identity.
+        for key in ("PIPELINE_RUN_ID", "PIPELINE_PLAN_DIGEST", "PIPELINE_STAGE_KEY"):
+            env.pop(key, None)
     if template_repo_root is not None:
         env["TEMPLATE_REPO_ROOT"] = str(template_repo_root)
     try:
-        hydration_timeout = float(env.get("MANUSCRIPT_HYDRATION_TIMEOUT", "300"))
+        hydration_timeout = float(env.get("MANUSCRIPT_HYDRATION_TIMEOUT", "900"))
         if not math.isfinite(hydration_timeout) or hydration_timeout <= 0:
             raise ValueError("Manuscript hydration timeout must be positive finite")
         cmd, env = build_analysis_script_cmd_and_env(script, project_root, root, base_env=env)
@@ -262,6 +195,20 @@ def run_manuscript_variable_script(
         logger.error("Invalid manuscript hydration invocation: %s", exc)
         return 2
 
+    # Start the work clock only once the invocation is fully prepared. Resolving
+    # the interpreter, bytecode prefix and environment is controller setup, not
+    # hydration work: hosted run 41887373712 burned 57.9 s of a 300 s budget
+    # before its child launched, then killed a child that needed 297.65 s in the
+    # same run's analysis stage. A clock started before preparation charges that
+    # setup against the work and reports a fast internal failure as a timeout.
+    started = time.monotonic()
+    # `launch_analysis_script` performs its own source/runtime admission and
+    # fingerprinting before the child exists, and that work is charged to the
+    # same deadline. Grant it an explicit, finite allowance on top of the work
+    # budget so admission can never consume the child's time; the whole call
+    # stays bounded by HYDRATION_ADMISSION_ALLOWANCE_SECONDS + the budget.
+    deadline = started + hydration_timeout + HYDRATION_ADMISSION_ALLOWANCE_SECONDS
+
     logger.info("Hydrating manuscript variables before render: %s", script.name)
     logger.info("Using manuscript hydration interpreter: %s", cmd[0])
     outcome = launch_analysis_script(
@@ -270,9 +217,10 @@ def run_manuscript_variable_script(
         project_root,
         cmd,
         env,
-        started + hydration_timeout,
-        stage_key="hydration:scripts/z_generate_manuscript_variables.py",
+        deadline,
+        stage_key=HYDRATION_STAGE_KEY,
         cwd=project_root,
+        hydration_evidence=recovery_evidence,
     )
     code = RunResult((outcome.stage_key,), (outcome,)).exit_code
     if code != 0:
@@ -362,8 +310,8 @@ def _clean_stale_web_artifacts(manager: RenderManager) -> None:
     """Remove generated web artifacts before deciding whether HTML will render.
 
     Only removes files this renderer itself produces (the combined
-    ``index.html`` and per-section ``{parent}__{stem}.html`` pages, per
-    ``WebRenderer._output_file_for_source``) plus renderer-owned publish
+    ``index.html`` and parent-prefixed section pages with optional Source digests,
+    per ``WebRenderer._output_file_for_source``) plus renderer-owned publish
     targets (``.<stem>.<hex>.html.tmp``), the shared combined markdown, and
     the favicon — a blanket ``*.html`` glob would also delete unrelated
     hand-authored web artifacts (e.g. a project's own ``dashboard.html``)

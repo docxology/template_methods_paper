@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Mapping
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
@@ -18,15 +19,15 @@ _ANCHOR_HREF_RE = re.compile(
     flags=re.IGNORECASE | re.DOTALL,
 )
 
-_IMG_SRC_RE = re.compile(
-    r"<img\b[^>]*?\bsrc\s*=\s*(?P<quote>[\"'])(?P<src>.*?)(?P=quote)",
-    flags=re.IGNORECASE | re.DOTALL,
-)
 # Images legitimately embed remote or inline payloads; ``data``/``blob`` are
 # not valid navigation targets but are valid image sources.
 _PASSTHROUGH_SRC_SCHEMES = frozenset({"http", "https", "mailto", "tel", "data", "blob"})
 
 _PASSTHROUGH_HREF_SCHEMES = frozenset({"http", "https", "mailto", "tel"})
+
+# The renderer emits one descriptor-free mobile companion in this picture lane.
+_MOBILE_IMAGE_MEDIA = "(max-width: 600px)"
+_SRCSET_WHITESPACE = " \t\n\r\f"
 
 _PUBLIC_POOL_ROOTS = frozenset({"projects", "fonds", "rules", "tools"})
 
@@ -327,6 +328,74 @@ def rewrite_repository_links(
     write_if_changed(html_file, _ANCHOR_HREF_RE.sub(_rewrite, content))
 
 
+class _ImageSources(HTMLParser):
+    """Collect fallback image URLs and renderer-shaped mobile picture sources."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sources: list[str] = []
+        self._picture_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "picture":
+            self._picture_depth += 1
+        elif tag == "img":
+            source = next((value for name, value in attrs if name == "src"), None)
+            if source is not None:
+                self.sources.append(source)
+        elif tag == "source" and self._picture_depth:
+            media = next((value for name, value in attrs if name == "media"), None)
+            source = next((value for name, value in attrs if name == "srcset"), None)
+            if media != _MOBILE_IMAGE_MEDIA or not source:
+                return
+            source = source.strip(_SRCSET_WHITESPACE)
+            # Spaces separate URLs from descriptors. Internal commas may be
+            # literal URL bytes, including the comma in a data URL.
+            if not source or any(char in source for char in _SRCSET_WHITESPACE):
+                return
+            if Path(urlsplit(source).path).stem.endswith("_mobile"):
+                self.sources.append(source)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "picture" and self._picture_depth:
+            self._picture_depth -= 1
+
+
+def web_image_issues(page: Path, content: str) -> list[str]:
+    """Check relative image sources in an already-read rendered HTML page."""
+
+    root = page.parent.resolve()
+    issues: list[str] = []
+    parser = _ImageSources()
+    parser.feed(content)
+    parser.close()
+    for raw_src in parser.sources:
+        parsed = urlsplit(raw_src)
+        scheme = parsed.scheme.lower()
+        if scheme in _PASSTHROUGH_SRC_SCHEMES:
+            continue
+        if scheme or parsed.netloc:
+            issues.append(f"{page.name}: unsupported img src scheme: {raw_src}")
+            continue
+        if not parsed.path or parsed.path.startswith("/"):
+            continue
+        decoded = unquote(parsed.path)
+        if "\x00" in decoded or "\\" in decoded:
+            issues.append(f"{page.name}: unsafe local img src: {raw_src}")
+            continue
+        candidate = page.parent / decoded
+        try:
+            resolved = candidate.resolve(strict=True)
+            resolved.relative_to(root)
+        except (OSError, ValueError):
+            if _renderer_figure_asset_target(page, parsed.path) is None:
+                issues.append(f"{page.name}: local img src is missing or leaves output/web: {raw_src}")
+        else:
+            if not resolved.is_file():
+                issues.append(f"{page.name}: local img src is not a file: {raw_src}")
+    return issues
+
+
 def deployed_web_link_issues(web_dir: Path) -> tuple[str, ...]:
     """Return fail-closed issues for renderer-owned deployed HTML anchors and image sources."""
 
@@ -369,26 +438,5 @@ def deployed_web_link_issues(web_dir: Path) -> tuple[str, ...]:
             except (OSError, ValueError):
                 if _renderer_figure_asset_target(page, parsed.path) is None:
                     issues.append(f"{page.name}: local href leaves output/web or is missing: {raw_href}")
-        for match in _IMG_SRC_RE.finditer(content):
-            raw_src = html.unescape(match.group("src"))
-            parsed = urlsplit(raw_src)
-            scheme = parsed.scheme.lower()
-            if scheme in _PASSTHROUGH_SRC_SCHEMES:
-                continue
-            if scheme or parsed.netloc:
-                issues.append(f"{page.name}: unsupported img src scheme: {raw_src}")
-                continue
-            if not parsed.path or parsed.path.startswith("/"):
-                continue
-            decoded = unquote(parsed.path)
-            if "\x00" in decoded or "\\" in decoded:
-                issues.append(f"{page.name}: unsafe local img src: {raw_src}")
-                continue
-            candidate = page.parent / decoded
-            try:
-                resolved = candidate.resolve(strict=True)
-                resolved.relative_to(root)
-            except (OSError, ValueError):
-                if _renderer_figure_asset_target(page, parsed.path) is None:
-                    issues.append(f"{page.name}: local img src is missing or leaves output/web: {raw_src}")
+        issues.extend(web_image_issues(page, content))
     return tuple(issues)

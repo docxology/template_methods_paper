@@ -1,31 +1,40 @@
 # Reproducibility {#sec:reproducibility}
 
-## Regenerate the standard outputs
+This section explains how to regenerate every artifact in the study from a
+clean checkout. The exemplar's reproducibility guarantee is structural: each
+result is produced by a tested function and a thin script, then injected
+into the manuscript by generated-variable substitution — never transcribed
+by hand.
 
-Register a disposable standalone checkout as a working project in Template
-at commit `87704feae0a4490ef7dad9c931d268e8c30273c2`. Set `renderer_root`
-to the absolute path of that Template checkout. Move the tracked `output/`
-outside the working checkout to preserve the earlier publication snapshot,
-then run these commands from the working checkout to generate fresh output.
+## How to regenerate everything
+
+From the repository root:
 
 ```bash
-uv sync --locked --extra dev --python 3.14
-PYTHONPATH="$renderer_root" uv run --no-sync pytest tests --cov=src/template_methods_paper --cov-fail-under=90
-PYTHONPATH="$renderer_root" uv run --no-sync python scripts/methods_analysis.py
-PYTHONPATH="$renderer_root" uv run --no-sync python scripts/z_generate_manuscript_variables.py
+# 1. Run the analysis (compiles methods, exports artifacts, writes figure + reports)
+uv run python projects/templates/template_methods_paper/scripts/methods_analysis.py
+
+# 2. Run the test suite with the coverage gate
+uv run pytest projects/templates/template_methods_paper/tests \
+    --cov=projects/templates/template_methods_paper/src --cov-fail-under=90
+
+# 3. Generate and inject manuscript variables
+uv run python projects/templates/template_methods_paper/scripts/z_generate_manuscript_variables.py
+
+# 4. Render the manuscript
+uv run python scripts/pipeline/stage_03_render.py --project templates/template_methods_paper
 ```
 
-From the pinned Template checkout with its locked environment installed, run the render and validation stages.
+Or, end to end via the orchestrated pipeline:
 
 ```bash
-uv run --no-sync python scripts/pipeline/stage_03_render.py --project working/template_methods_paper
-uv run --no-sync python scripts/pipeline/stage_04_validate.py --project working/template_methods_paper
+uv run python scripts/runner/execute_pipeline.py --project templates/template_methods_paper --mode core
 ```
 
 ## Generated artifact registry
 
-The standard analysis, hydration, render, and validation commands produce
-the following artifacts under `output/`.
+The analysis script writes the following artifacts under
+`projects/templates/template_methods_paper/output/`:
 
 | Artifact | Produced by |
 |---|---|
@@ -34,22 +43,18 @@ the following artifacts under `output/`.
 | `data/compiled_plans.json` | Per-method plan summary, consumed by `src/template_methods_paper/manuscript_variables.py` |
 | `reports/gate_report.json` | `run_all_gates()` tally across both methods |
 | `reports/trust_chain_report.json` | `append_record()`/`verify_chain()` demonstration chain |
-| `figures/step_counts.png` and `figures/figure_registry.json` | Analysis bar chart and figure metadata |
-| `data/manuscript_variables.json` and `manuscript/` | Variable map and hydrated sections from `z_generate_manuscript_variables.py` |
-| `pdf/template_methods_paper_combined.pdf`, `web/index.html`, and `slides/` | Enabled Stage 03 editions |
-| `reports/validation_report.json` and `reports/rendered_provenance.json` | Stage 04 validation and source binding |
+| `figures/step_counts.png` | Step-count bar chart |
+| `data/manuscript_variables.json` | Every generated-variable value, written by `z_generate_manuscript_variables.py` |
 
-The API glossary, `output/docs/api_glossary.md`, has a separate optional
-producer, `scripts/generate_api_docs.py`. Keep any retained publication
-artifacts in the saved snapshot alongside their original evidence.
+The `output/` tree is disposable and regenerated on every run; it is not the
+source of truth.
 
 ## Determinism
 
 - `compile_method()` is deterministic by construction: the plan hash is
-  computed from compact UTF-8 JSON with sorted keys over `method_name`,
-  `method_version`, `target`, and each scheduled step's identifying fields.
-  See [@sec:methodology] for the exact serialization used to verify an
-  exported plan.
+  computed from a canonical, sort-keys JSON payload over `method_name`,
+  `method_version`, `target`, and each scheduled step's identifying fields —
+  never from a wall-clock timestamp or a UUID.
 - `topological_order()` breaks scheduling ties by ascending `step_id`, so
   the same `Method` object always yields the same step order across
   processes and platforms.
@@ -60,9 +65,11 @@ artifacts in the saved snapshot alongside their original evidence.
 
 ## Verification (no hand-transcribed numbers)
 
-Each quantitative claim in [@sec:results] is generated from analysis output
-or listed in `data/claim_ledger.yaml` for evidence-registry validation.
-`{{CONFIG_HASH}}` gives the build-time SHA-256 prefix of
-`docs/manuscript/config.yaml`. `{{GENERATION_TIMESTAMP}}` records when the
-variables were generated, honoring `SOURCE_DATE_EPOCH` for byte-reproducible
-builds.
+Every quantitative claim in [@sec:results] is either a generated variable
+sourced from a live analysis output or registered in `data/claim_ledger.yaml` for
+evidence-registry validation. The manuscript intentionally does not
+hand-transcribe volatile values, so prose and artifacts cannot disagree.
+Configuration provenance is itself injected: `{{CONFIG_HASH}}` is the
+SHA-256 of `manuscript/config.yaml` at build time, and
+`{{GENERATION_TIMESTAMP}}` records when the variables were generated
+(honoring `SOURCE_DATE_EPOCH` for byte-reproducible builds).

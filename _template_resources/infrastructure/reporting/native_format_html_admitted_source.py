@@ -30,7 +30,7 @@ from infrastructure.reporting.native_format_html_source_styles import (
 from infrastructure.reporting.native_format_content_contracts import (
     NativeContentContract,
 )
-from infrastructure.reporting.native_format_semantic_source import semantic_source_plan
+from infrastructure.reporting.native_format_semantic_source import semantic_source_plan, semantic_contract_ast
 from infrastructure.reporting.native_pitch_source_admission import SourceCorrespondence
 from infrastructure.reporting.native_projection_contracts import (
     ProjectionSourceUnsupported,
@@ -92,7 +92,7 @@ def _compile(
     deadline: float,
 ) -> AdmittedHTMLSource:
     """Bind retained actual parser ASTs after their genuine source replay."""
-    from infrastructure.reporting.native_format_acceptance_validation import _file
+    from infrastructure.reporting.native_format_acceptance_evidence import _file
 
     remaining_seconds(deadline)
     body = semantic["body"]
@@ -149,12 +149,20 @@ def _compile(
     source_styles["physical_font_assets"] = assets
     source_styles["font_provider"] = "source-web-font-assets-v1"
     source_styles["digest"] = canonical_digest(source_styles)
+    from infrastructure.reporting.native_web_mermaid_comparison import WEB_BODY_SCHEMA
+
+    web_image_alt_ast = None
+    if body["schema_version"] == WEB_BODY_SCHEMA:
+        # The observation or replay above already derived this exact comparison.
+        comparison = _file(body["web_projection"]["ast"], reader)
+        web_image_alt_ast = semantic_contract_ast(root, scope, artifact, sources, comparison.content)
     fidelity = compile_html_fidelity_source(
         (*sources, *bibliographies),
         original.content,
-        projected.content,
+        semantic_contract_ast(root, scope, artifact, sources, projected.content),
         metadata_source=metadata,
         source_styles=source_styles,
+        web_image_alt_ast=web_image_alt_ast,
         deadline=deadline,
     )
     fidelity.pop("digest")

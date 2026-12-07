@@ -23,6 +23,8 @@ from pathlib import Path, PurePosixPath
 from infrastructure.core.exceptions import RenderingError
 from infrastructure.core.logging.utils import get_logger
 from infrastructure.rendering._epub_cover_accessibility import apply_epub_cover_accessibility
+from infrastructure.rendering._epub_figure_links import apply_epub_figure_links
+from infrastructure.rendering._epub_reflow import apply_epub_reflow
 from infrastructure.rendering._epub_xhtml_sanitizer import sanitize_epub_xhtml
 from infrastructure.rendering._epub_package_validation import (
     _CONTAINER_MEMBER,
@@ -224,6 +226,48 @@ def _canonical_epub_identifier(
     return expected_identifier, current_identifier, package_member, ncx_member
 
 
+def _encode_invalid_http_hrefs(epub_path: Path) -> None:
+    """Percent-encode unescaped ``<`` / ``>`` inside external HTTP(S) hrefs."""
+    href_pattern = re.compile(r'href="(https?://[^"]*&(?:lt|gt);[^"]*)"')
+    original_mode = stat.S_IMODE(epub_path.stat().st_mode)
+    temporary_path: Path | None = None
+    try:
+        with zipfile.ZipFile(epub_path, "r") as source:
+            updates: dict[str, bytes] = {}
+            for info in source.infolist():
+                if info.is_dir() or not info.filename.endswith((".xhtml", ".html")):
+                    continue
+                raw = source.read(info)
+                text = raw.decode("utf-8", errors="strict")
+                replaced = href_pattern.sub(
+                    lambda m: 'href="' + m.group(1).replace("&lt;", "%3C").replace("&gt;", "%3E") + '"',
+                    text,
+                )
+                if replaced != text:
+                    updates[info.filename] = replaced.encode("utf-8")
+            if not updates:
+                return
+            with tempfile.NamedTemporaryFile(
+                prefix=f".{epub_path.name}.",
+                suffix=".hrefs",
+                dir=epub_path.parent,
+                delete=False,
+            ) as handle:
+                temporary_path = Path(handle.name)
+            with zipfile.ZipFile(temporary_path, "w") as destination:
+                destination.comment = source.comment
+                for info in source.infolist():
+                    payload = updates.get(info.filename, b"" if info.is_dir() else source.read(info))
+                    destination.writestr(info, payload)
+        assert temporary_path is not None
+        temporary_path.chmod(original_mode)
+        os.replace(temporary_path, epub_path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
 def _normalize_epub_archive(
     epub_path: Path,
     *,
@@ -242,6 +286,7 @@ def _normalize_epub_archive(
     original_mode = stat.S_IMODE(epub_path.stat().st_mode)
     normalized_timestamp = _zip_timestamp(source_date_epoch)
     temporary_path: Path | None = None
+
     try:
         with zipfile.ZipFile(epub_path, "r") as source:
             expected_identifier, current_identifier, package_member, ncx_member = _canonical_epub_identifier(source)
@@ -302,9 +347,10 @@ def render_epub(
     """Render *combined_md* to an EPUB at *output_path*.
 
     The EPUB package identifier is a deterministic UUIDv5 over the effective
-    package's canonical member names and uncompressed bytes after Pandoc and
-    cover-accessibility processing, with only the OPF/NCX identifier fields
-    normalized out. A valid caller ``SOURCE_DATE_EPOCH`` controls Pandoc's OPF
+    package's canonical member names and uncompressed bytes after Pandoc,
+    cover-accessibility, responsive-layout, and figure-link processing, with only the
+    OPF/NCX identifier fields normalized out. A valid caller ``SOURCE_DATE_EPOCH``
+    controls Pandoc's OPF
     modification time and therefore participates in package identity; absent
     or invalid values use the fixed ZIP-safe epoch ``1980-01-01T00:00:00Z``.
     The final archive rewrite normalizes ZIP member timestamps without
@@ -453,10 +499,11 @@ def render_epub(
             sanitize_epub_xhtml(rendered_path)
             if cover_image is not None:
                 apply_epub_cover_accessibility(rendered_path, normalized_cover_alt)
-            # Re-run the complete package contract after cover processing and
-            # before canonicalization reads every effective-package payload.
-            with zipfile.ZipFile(rendered_path) as archive:
-                validate_epub_package(archive)
+            apply_epub_reflow(rendered_path)
+            # Check the package structure and complete its figure destinations
+            _encode_invalid_http_hrefs(rendered_path)
+            # before canonicalization reads the effective chapter bytes.
+            apply_epub_figure_links(rendered_path)
             finalized_identifier = _normalize_epub_archive(
                 rendered_path,
                 source_date_epoch=source_date_epoch,

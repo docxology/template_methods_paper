@@ -126,7 +126,10 @@ def main() -> int:
             deadline=args.deadline,
             fresh_pycache_prefix=Path(sys.pycache_prefix) if sys.pycache_prefix else None,
         )
-        if source is None or json.loads(source.descriptor(spec["scope"], deadline=args.deadline)) != spec["source"]:
+        if (
+            source is None
+            or json.loads(source._descriptor_data(spec["scope"], deadline=args.deadline)) != spec["source"]
+        ):
             raise ValueError("crossref child requires fresh genuine Source/SDK/current-mirror correspondence")
         directory = root / spec["directory"]
         if declaration.path != directory / "specification.json":
@@ -167,8 +170,8 @@ def main() -> int:
                 if platform.system() == "Linux":
                     from infrastructure.reporting.native_loader_qualification import qualify_native_loader_tool
 
-                    if spec["official_archive"] is None:
-                        raise ValueError("Source Linux Crossref lacks its official archive/body admission")
+                    if spec["provider_archive"] is None:
+                        raise ValueError("Source Linux Crossref lacks its provider archive/body admission")
                     version, version_qualification, compiled = qualify_native_loader_tool(
                         runtime,
                         "pandoc-crossref",
@@ -209,7 +212,7 @@ def main() -> int:
                         "sha256": live_reader.read(output_path.relative_to(root).as_posix()).sha256,
                     },
                     "tool_artifacts": [*compiler_tools, *runtime.tools],
-                    "official_archive": spec["official_archive"],
+                    "provider_archive": spec["provider_archive"],
                     "loader_qualifications": qualifications,
                     "source_exit_intent": 0,
                     "version": version["stdout"],
@@ -218,12 +221,13 @@ def main() -> int:
                 }
                 observation = write_json(root, directory / "filter-observation.json", result)
                 owner.verify(live_reader, run_id=args.run_id, deadline=args.deadline)
-                source.verify_correspondence(source.reference, root, live_reader, args.deadline)
                 if (
                     process_birth(os.getpid(), deadline=args.deadline) != child
                     or process_birth(os.getppid(), deadline=args.deadline) != parent
                 ):
                     raise ValueError("actual crossref child/parent birth changed before final original output seal")
+                if qualifications is not None:
+                    runtime._crossref_timing("crossref-filter-json", "before-filter-seal")
                 send(
                     connection,
                     {

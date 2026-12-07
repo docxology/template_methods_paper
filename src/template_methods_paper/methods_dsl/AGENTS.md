@@ -15,22 +15,24 @@ its central subject.
 
 - Keep this subpackage standalone: import only stdlib, except
   `_logging.py`'s single sanctioned `infrastructure.core.logging.utils`
-  import (declared in `docs/manuscript/layer_contract.yaml`). No other module here
+  import (declared in `manuscript/layer_contract.yaml`). No other module here
   imports `infrastructure.*` or a sibling project.
-- Keep plotting and output-path selection in `scripts/`. Formatters such as
-  `to_json` and `to_csv_rows` return data. Writers such as `write_csv` and
-  `write_json` accept explicit paths.
+- Never render plots or write files here. Exporters return text
+  (`to_worklist_markdown`, `to_csv_rows`, `to_mermaid`, `to_json`) or take an
+  explicit `path: Path` (`write_csv`, `write_json`); matplotlib and the
+  output-directory layout stay in `scripts/` (thin-orchestrator contract).
 - Run validation gates in the fixed order `run_all_gates` defines
   (structural → semantic → plan → target); never reorder or skip a gate
   inside `compile_method`.
 - Keep `compile_method` deterministic: the same `Method` must always produce
   the same `Plan.plan_hash` — sort before hashing, never rely on dict/set
   iteration order for anything that reaches the hash.
-- Re-export public symbols from `src/template_methods_paper/__init__.py` so
-  callers can use `from template_methods_paper import compile_method`.
+- Re-export the public surface from `src/template_methods_paper/__init__.py`
+  so callers write `from template_methods_paper import compile_method`
+  regardless of internal layout. Keep `src/__init__.py` a namespace marker.
 
 ## See Also
 
-- [`README.md`](../../../docs/dsl.md) - module-by-module file listing
+- [`README.md`](README.md) - module-by-module file listing
 - [`../AGENTS.md`](../AGENTS.md) - source-layer contract
-- [`../../../docs/architecture.md`](https://github.com/docxology/template/blob/87704feae0a4490ef7dad9c931d268e8c30273c2/docs/architecture.md) - correspondence with BPL's compiler pipeline
+- [`../../../docs/architecture.md`](../../../docs/architecture.md) - correspondence with BPL's compiler pipeline

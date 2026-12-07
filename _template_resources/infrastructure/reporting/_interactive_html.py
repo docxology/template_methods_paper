@@ -5,7 +5,8 @@ from __future__ import annotations
 import html as _html
 from pathlib import Path
 
-from infrastructure.reporting._interactive_models import _git_dirty, _git_rev, _utc_now
+from infrastructure.core.determinism import resolve_build_timestamp
+from infrastructure.reporting._interactive_models import _git_dirty, _git_rev
 
 PLOTLY_CDN = "https://cdn.plot.ly/plotly-2.35.2.min.js"
 
@@ -23,7 +24,7 @@ DASHBOARD_CSS = """
 @media (prefers-color-scheme: light){
   :root{
     --bg:#eef1f6; --panel:#ffffff; --fg:#1f2733; --muted:#5a6573;
-    --accent:#5b6ee0; --border:#e3e8ef;
+    --accent:#5b6ee0; --pass:#15803d; --fail:#b91c1c; --border:#e3e8ef;
   }
 }
 *{box-sizing:border-box}
@@ -34,27 +35,29 @@ h1{margin:0 0 4px 0;font-size:24px}
 h2{margin:24px 0 8px 0;font-size:16px;color:var(--muted);
   text-transform:uppercase;letter-spacing:.08em}
 .subtitle{color:var(--muted);margin:0 0 16px 0}
-.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));
   gap:16px}
-.panel{background:var(--panel);border:1px solid var(--border);
+.panel{min-width:0;background:var(--panel);border:1px solid var(--border);
   border-radius:8px;padding:12px}
 .panel h3{margin:0 0 8px 0;font-size:14px;color:var(--fg)}
 .panel .desc{color:var(--muted);font-size:12px;margin:0 0 8px 0}
 .controls{background:var(--panel);border:1px solid var(--border);
   border-radius:8px;padding:12px;margin-bottom:16px;
-  display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));
   gap:12px}
 .ctrl label{display:block;font-size:12px;color:var(--muted);
   margin-bottom:4px;text-transform:uppercase;letter-spacing:.05em}
 .ctrl input[type=range]{width:100%}
 .ctrl .value{color:var(--accent);font-variant-numeric:tabular-nums}
-.invariants{margin-top:24px}
+.invariants{margin-top:24px;min-width:0}
+.invariants .table-scroll{max-width:100%;overflow-x:auto}
+.invariants .table-scroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .invariants table{width:100%;border-collapse:collapse;font-size:13px;
   background:var(--panel);border:1px solid var(--border);border-radius:8px;
   overflow:hidden}
 .invariants th,.invariants td{padding:8px 10px;text-align:left;
   border-bottom:1px solid var(--border)}
-.invariants th{background:#0b1220;color:var(--muted);font-weight:600}
+.invariants th{background:#0b1220;color:#e5e7eb;font-weight:600}
 .pass{color:var(--pass);font-weight:700}
 .fail{color:var(--fail);font-weight:700}
 .tabs{display:flex;gap:4px;margin:16px 0 8px 0}
@@ -64,11 +67,11 @@ h2{margin:24px 0 8px 0;font-size:16px;color:var(--muted);
   border-color:var(--accent)}
 .tab-content{display:none}
 .tab-content.active{display:block}
-pre{background:#0b1220;border:1px solid var(--border);
+pre{background:#0b1220;color:#e5e7eb;border:1px solid var(--border);
   border-radius:6px;padding:12px;overflow:auto;max-height:520px;font-size:12px}
 .meta{color:var(--muted);font-size:12px;margin-top:24px;padding-top:12px;
   border-top:1px solid var(--border)}
-.kbd{background:#0b1220;border:1px solid var(--border);border-radius:4px;
+.kbd{background:#0b1220;color:#e5e7eb;border:1px solid var(--border);border-radius:4px;
   padding:1px 4px;font-family:ui-monospace,monospace;font-size:11px}
 .summary-bar{display:flex;gap:12px;align-items:center;margin-top:8px}
 .summary-bar .pill{background:var(--panel);border:1px solid var(--border);
@@ -162,6 +165,9 @@ function renderPanels(){
       (p.description ? '<div class="desc">' + p.description + '</div>' : '') +
       '<div id="plot-' + p.panel_id + '" style="height:340px"></div>';
     root.appendChild(div);
+  });
+  // Establish the complete grid before any native Plotly width measurement.
+  BUNDLE.panels.forEach(p => {
     const layout = Object.assign({
       paper_bgcolor:'#111827', plot_bgcolor:'#0b1220',
       font:{color:'#e5e7eb'},
@@ -200,7 +206,8 @@ function renderInvariants(){
     '<span class="pill ' + (failed?'bad':'') + '">FAIL: ' + failed + '</span>' +
     '<span class="pill">total: ' + total + '</span>' +
     '</div>';
-  html += '<table><thead><tr><th>status</th><th>name</th><th>kind</th><th>tolerance</th><th>witness</th></tr></thead><tbody>';
+  html += '<div class="table-scroll" role="region" aria-label="Invariant results" tabindex="0">' +
+    '<table><thead><tr><th>status</th><th>name</th><th>kind</th><th>tolerance</th><th>witness</th></tr></thead><tbody>';
   BUNDLE.invariants.forEach(i => {
     html += '<tr>' +
       '<td class="' + (i.passed?'pass':'fail') + '">' + (i.passed?'PASS':'FAIL') + '</td>' +
@@ -210,7 +217,7 @@ function renderInvariants(){
       '<td>' + i.witness + '</td>' +
       '</tr>';
   });
-  html += '</tbody></table>';
+  html += '</tbody></table></div>';
   root.innerHTML = html;
 }
 
@@ -263,7 +270,7 @@ def render_interactive_dashboard_html(
     title_esc = _html.escape(title)
     subtitle_esc = _html.escape(subtitle)
     project = _html.escape(project_name) or "(unknown)"
-    gen = _utc_now()
+    gen = resolve_build_timestamp(repo_root=repo_root)
     rev = _html.escape(_git_rev(repo_root))
     dirty = " (dirty)" if _git_dirty(repo_root) else ""
     js = DASHBOARD_JS_TEMPLATE.replace("__BUNDLE__", bundle_json)

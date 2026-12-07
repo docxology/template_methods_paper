@@ -25,8 +25,7 @@ from infrastructure.core.pipeline.artifacts import (
     output_inventory_mode_for_project,
     validate_artifact_manifest,
 )
-from infrastructure.core.project_paths import resolve_source_manuscript_dir
-from infrastructure.project.discovery import resolve_project_root
+from infrastructure.core.project_paths import resolve_project_root, resolve_source_manuscript_dir
 from infrastructure.validation.content.figure_validator import validate_figure_registry
 from infrastructure.validation.evidence_registry import (
     build_project_evidence_registry,
@@ -63,6 +62,7 @@ from infrastructure.validation.output.claim_verification import (
 )
 from infrastructure.validation.output.validator import ValidationResultDict, collect_detailed_validation_results
 from infrastructure.validation.output.report import generate_validation_report
+from infrastructure.validation.rendered_snapshot import declared_generated_manuscript_inputs
 
 logger = get_logger(__name__)
 
@@ -90,7 +90,7 @@ def build_core_checks(
     repo_root: Path = _REPO_ROOT,
     prose_validator: Callable[[str], bool] | None = None,
 ) -> list[PipelineCheck]:
-    project_root = _project_root(project_name, repo_root=repo_root)
+    project_root = resolve_project_root(repo_root, project_name)
     inventory_mode = output_inventory_mode_for_project(repo_root, project_root)
     try:
         render_config = load_effective_rendering_config(project_root)
@@ -150,34 +150,13 @@ def _run_registered_checks(checks: list[PipelineCheck]) -> list[tuple[str, bool]
     return results
 
 
-def _project_root(project_name: str, *, repo_root: Path = _REPO_ROOT) -> Path:
-    """Resolve active or WIP project roots for validation stages."""
-    return resolve_project_root(repo_root, project_name)
-
-
-def _project_output_dir(project_name: str, *, repo_root: Path = _REPO_ROOT) -> Path:
-    """Return the resolved project output directory."""
-    return _project_root(project_name, repo_root=repo_root) / "output"
-
-
-def _project_relative_path(project_name: str, child: str = "", *, repo_root: Path = _REPO_ROOT) -> str:
-    """Return a repo-relative project path for reports and recommendations."""
-    path = _project_root(project_name, repo_root=repo_root)
-    if child:
-        path = path / child
-    try:
-        return str(path.relative_to(repo_root))
-    except ValueError:
-        return str(path)
-
-
 def validate_pdfs(project_name: str = "project", *, repo_root: Path = _REPO_ROOT) -> bool:
     """Validate generated PDF files.
 
     Args:
         project_name: Name of project in projects/ directory (default: "project")
     """
-    return _validate_pdfs(_project_root(project_name, repo_root=repo_root))
+    return _validate_pdfs(resolve_project_root(repo_root, project_name))
 
 
 def validate_transmission_bookends(
@@ -188,7 +167,7 @@ def validate_transmission_bookends(
 ) -> bool:
     """Validate transmission bookend single-page contract when enabled."""
     return _validate_transmission_bookends(
-        _project_root(project_name, repo_root=repo_root),
+        resolve_project_root(repo_root, project_name),
         project_name,
         page_validator=page_validator,
     )
@@ -200,42 +179,37 @@ def validate_manuscript_output_markdown(project_name: str = "project", *, repo_r
     Args:
         project_name: Name of project in projects/ directory (default: "project")
     """
-    return _validate_markdown(_project_root(project_name, repo_root=repo_root), repo_root, project_name)
+    return _validate_markdown(resolve_project_root(repo_root, project_name), repo_root, project_name)
 
 
 def verify_outputs_exist(
     project_name: str = "project",
     *,
     repo_root: Path = _REPO_ROOT,
-    require_pdf: bool = True,
-    enabled_formats: Collection[str] | None = None,
+    enabled_formats: Collection[str],
 ) -> tuple[bool, ValidationResultDict]:
     """Verify all expected output files exist.
 
     Args:
         project_name: Name of project in projects/ directory (default: "project")
         repo_root: Repository root containing the resolved project.
-        require_pdf: Whether detailed structure validation requires a combined
-            PDF for the effective render configuration.
         enabled_formats: Effective publication formats for required-category
-            diagnostics. ``None`` preserves legacy behavior.
+            diagnostics; callers must provide the current effective format set.
 
     Returns:
         Tuple of (validation_passed, detailed_validation_results)
     """
     log_substep("Verifying output structure...", logger)
 
-    output_dir = _project_output_dir(project_name, repo_root=repo_root)
-    inventory_mode = output_inventory_mode_for_project(
-        repo_root,
-        _project_root(project_name, repo_root=repo_root),
-    )
+    project_root = resolve_project_root(repo_root, project_name)
+    output_dir = project_root / "output"
+    inventory_mode = output_inventory_mode_for_project(repo_root, project_root)
 
     detailed_validation = collect_detailed_validation_results(
         output_dir,
-        require_pdf=require_pdf,
         enabled_formats=enabled_formats,
         inventory_mode=inventory_mode,
+        project_name=project_name,
     )
     structure_valid = detailed_validation["structure"]["valid"]
 
@@ -264,16 +238,22 @@ def validate_evidence_registry(
     project_root: Path,
     manuscript_dir: Path,
     *,
+    repo_root: Path = _REPO_ROOT,
     output_inventory_mode: OutputInventoryMode = STABLE_OUTPUT_INVENTORY_MODE,
 ) -> tuple[bool, list[str]]:
     """Validate manuscript evidence tokens against project artifact provenance."""
     log_substep("Validating evidence registry...", logger)
 
-    if not manuscript_dir.exists():
+    generated_inputs = declared_generated_manuscript_inputs(project_root)
+    if generated_inputs is None and not manuscript_dir.exists():
         logger.warning(f"Manuscript directory not found at expected location: {manuscript_dir}")
         return True, []
 
-    markdown_files = sorted(path for path in manuscript_dir.rglob("*.md") if path.is_file())
+    markdown_files = (
+        generated_inputs
+        if generated_inputs is not None
+        else sorted(path for path in manuscript_dir.rglob("*.md") if path.is_file())
+    )
     if not markdown_files:
         logger.warning("No manuscript markdown files found for evidence registry validation")
         return True, []
@@ -285,12 +265,22 @@ def validate_evidence_registry(
     write_evidence_registry_report(project_root / "output", registry)
     error_issues: list[str] = []
     warning_issues: list[str] = []
-    for source_path in missing_evidence_source_paths(project_root, registry, repo_root=_REPO_ROOT):
+    for source_path in missing_evidence_source_paths(project_root, registry, repo_root=repo_root):
         error_issues.append(f"missing evidence source path: {source_path}")
+    resolved_project_root = project_root.resolve()
     for path in markdown_files:
         text = path.read_text(encoding="utf-8", errors="replace")
         strict_file = any(token in path.name.lower() for token in ("claim", "ledger", "results", "table", "caption"))
-        report = validate_text_against_registry(text, registry, strict=strict_file)
+        try:
+            manuscript_rel = path.resolve().relative_to(resolved_project_root).as_posix()
+        except ValueError:
+            manuscript_rel = path.as_posix()
+        report = validate_text_against_registry(
+            text,
+            registry,
+            strict=strict_file,
+            manuscript_path=manuscript_rel,
+        )
         for issue in report.errors:
             error_issues.append(f"{path.name}:{issue.line_number}: unsupported {issue.kind} {issue.value}")
         for issue in report.warnings:
@@ -354,7 +344,7 @@ def _prose_quality_enabled(project_name: str, *, repo_root: Path = _REPO_ROOT) -
     ``validation.prose_quality.enabled`` and defaults to ``False`` so existing
     runs are unaffected.
     """
-    return _is_prose_quality_enabled(_project_root(project_name, repo_root=repo_root))
+    return _is_prose_quality_enabled(resolve_project_root(repo_root, project_name))
 
 
 def validate_prose_quality(project_name: str = "project", *, repo_root: Path = _REPO_ROOT) -> bool:
@@ -365,9 +355,9 @@ def validate_prose_quality(project_name: str = "project", *, repo_root: Path = _
     :func:`infrastructure.validation.content.ai_writing.analyze_prose`. This is a
     warning gate: it always returns ``True`` and never fails the pipeline. It is
     only invoked when ``validation.prose_quality.enabled`` is set in the project
-    config, so disabled runs are byte-identical to the legacy behavior.
+    config, so disabled runs are byte-identical to the default behavior.
     """
-    return _validate_prose_quality(_project_root(project_name, repo_root=repo_root))
+    return _validate_prose_quality(resolve_project_root(repo_root, project_name))
 
 
 def execute_validation_pipeline(
@@ -383,7 +373,7 @@ def execute_validation_pipeline(
     Returns:
         Exit code (0=success, 1=failure)
     """
-    project_output_dir = _project_output_dir(project_name, repo_root=repo_root)
+    project_output_dir = resolve_project_root(repo_root, project_name) / "output"
     DiagnosticReporter(
         project_name=project_name,
         output_dir=project_output_dir,
@@ -395,7 +385,7 @@ def execute_validation_pipeline(
     figure_issues: list[str] = []
     detailed_validation = None
 
-    project_root = _project_root(project_name, repo_root=repo_root)
+    project_root = resolve_project_root(repo_root, project_name)
     inventory_mode = output_inventory_mode_for_project(repo_root, project_root)
     manuscript_dir = resolve_source_manuscript_dir(project_root)
 
@@ -412,10 +402,7 @@ def execute_validation_pipeline(
     try:
         render_config = load_effective_rendering_config(project_root)
         structure_result, detailed_validation = verify_outputs_exist(
-            project_name,
-            repo_root=repo_root,
-            require_pdf=render_config.enable_pdf,
-            enabled_formats=enabled_render_formats(render_config),
+            project_name, repo_root=repo_root, enabled_formats=enabled_render_formats(render_config)
         )
         results.append(("Output structure", structure_result))
     except Exception as e:
@@ -424,7 +411,15 @@ def execute_validation_pipeline(
 
     try:
         registry_path = project_root / "output" / "figures" / "figure_registry.json"
-        fig_result, figure_issues = validate_figure_registry(registry_path, manuscript_dir)
+        generated_inputs = declared_generated_manuscript_inputs(project_root)
+        if generated_inputs is None:
+            fig_result, figure_issues = validate_figure_registry(registry_path, manuscript_dir)
+        else:
+            fig_result, figure_issues = validate_figure_registry(
+                registry_path,
+                project_root / "output" / "manuscript",
+                manuscript_files=generated_inputs,
+            )
         results.append(("Figure registry", fig_result))
     except Exception as e:
         logger.error(f"Error during figure registry validation: {e}", exc_info=True)
@@ -436,6 +431,7 @@ def execute_validation_pipeline(
         evidence_result, evidence_issues = validate_evidence_registry(
             project_root,
             manuscript_dir,
+            repo_root=repo_root,
             output_inventory_mode=inventory_mode,
         )
         results.append(("Evidence registry", evidence_result))

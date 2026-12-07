@@ -12,7 +12,9 @@ from typing import Any, cast
 from pathlib import Path
 
 from infrastructure.core.files.secure_write import read_bytes_confined
-from infrastructure.project.public_hosted_origin import HostedReadbackContext, collect_hosted_origin
+from infrastructure.project.public_hosted_origin import collect_hosted_origin
+from infrastructure.project.auxiliary_print_hosted import collect_auxiliary_print_original
+from infrastructure.project.auxiliary_matrix_hosted import AuxiliaryMatrixHostedContext, collect_auxiliary_matrix
 from infrastructure.project.public_reference_git import remaining
 from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
 from infrastructure.reporting.native_authenticated_original_launch import admit_authenticated_native_originals
@@ -29,19 +31,21 @@ from infrastructure.reporting.native_format_acceptance_contracts import (
 from infrastructure.reporting.native_format_joint_source import (
     NativeReaderOperation,
     NativeSDKSelection,
-    admitted_native_providers,
     admit_native_source_operation,
 )
 from infrastructure.reporting.native_format_pdf_source_decode_bounds import (
     MAX_SOURCE_IMAGE_OCCURRENCES,
     SourceImageDecodeBudget,
 )
-from infrastructure.reporting.native_full_worker_pdfium import NativePDFiumSelection, admit_full_worker_pdfium_provider
-from infrastructure.reporting.native_hosted_original_custody import collect_native_hosted_originals
+from infrastructure.reporting.native_full_worker_pdfium import NativePDFiumSelection, admit_full_worker_pdfium_providers
+from infrastructure.reporting.native_hosted_original_custody import (
+    collect_native_hosted_originals,
+    collect_native_hosted_cell_union,
+)
 from infrastructure.reporting.native_mermaid_runtime_selection import (
     NativeMermaidSelection,
 )
-from infrastructure.reporting.native_office_diagram_runtime import admit_pdfium_runtime
+from infrastructure.reporting.native_office_diagram_runtime import admit_pdfium_runtimes
 from infrastructure.reporting.native_office_full_worker_context import NativeOfficeReaderSelection
 from infrastructure.reporting.required_acceptance_aggregate import produce_aggregate
 from infrastructure.reporting.required_candidate_transport import RequiredCandidatePackingInputs
@@ -61,7 +65,7 @@ def _assignments(values: list[str], *, pair: bool) -> dict[object, str]:
     return rows
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, required=True)
     parser.add_argument("--revision", required=True)
@@ -72,6 +76,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--implementation-input", type=Path, required=True)
     parser.add_argument("--implementation-sha256", required=True)
     parser.add_argument("--provider-wheel", action="append", default=[])
+    parser.add_argument(
+        "--matrix-cell",
+        help="shard the Current side to one declared public exemplar while keeping every provider nomination",
+    )
+    parser.add_argument("--native-cell-union", action="store_true")
     parser.add_argument("--pdfium-site", type=Path, required=True)
     parser.add_argument("--pdfium-wheel", type=Path, required=True)
     parser.add_argument("--office-font-file", action="append", default=[], type=Path)
@@ -90,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--acceptance-artifact-id", type=int)
     parser.add_argument("--acceptance-receipt-sha256")
     args = parser.parse_args(argv)
+    if args.native_cell_union and args.matrix_cell:
+        parser.error("native cell union cannot also select one matrix cell")
     if not 0 < args.timeout <= 14400 or not 0 < args.operation_started_monotonic < time.monotonic():
         parser.error("reader requires its actual already-started outer Source clock")
     if bool(args.epubcheck_jar) != bool(args.java_executable):
@@ -113,6 +124,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("reader selected SDK input differs from its actual parent-held digest")
         sdk = NativeSDKSelection(args.sdk_package_root, raw)
         source = admit_native_source_operation(root, sdk, run_id=run, deadline=deadline, environment=os.environ)
+        from infrastructure.project._hosted_api import bind_reader_credentials
+
+        bind_reader_credentials(source, deadline=deadline)
         validate_current_destination(source, args.current_analysis_root)
         if source.reference.commit != args.revision:
             raise ValueError("reader Source differs from the externally selected hosted revision")
@@ -122,22 +136,16 @@ def main(argv: list[str] | None = None) -> int:
         wheels = {str(scope): Path(path) for scope, path in provider_paths.items()}
         # Admit all installed project providers and both PDFium namespaces before
         # any current payload. Receipt paths never select import providers.
-        provider_bindings = {}
-        for scope in PUBLIC_PROJECT_NAMES:
-            provider_bindings[scope], _ = admitted_native_providers(
-                source, scope, wheels, Path(sys.executable), deadline=deadline
-            )
+        from infrastructure.reporting.native_project_provider_batch import admitted_native_provider_batch
+
+        prepared = admitted_native_provider_batch(
+            source, tuple(PUBLIC_PROJECT_NAMES), wheels, Path(sys.executable), deadline=deadline
+        )
+        provider_bindings = {scope: facts[0] for scope, facts in prepared.items()}
         selection = NativePDFiumSelection(args.pdfium_site, args.pdfium_wheel)
-        providers = {
-            scope: admit_full_worker_pdfium_provider(selection, source, scope=scope, deadline=deadline)
-            for scope in PUBLIC_PROJECT_NAMES
-        }
-        runtimes = {
-            scope: admit_pdfium_runtime(
-                source, scope=scope, site=selection.site, wheel=selection.wheel, deadline=deadline
-            )
-            for scope in PUBLIC_PROJECT_NAMES
-        }
+        selections = tuple((scope, selection) for scope in PUBLIC_PROJECT_NAMES)
+        providers = admit_full_worker_pdfium_providers(source, selections, deadline=deadline)
+        runtimes = admit_pdfium_runtimes(source, selections, deadline=deadline)
         mermaid = NativeMermaidSelection(
             args.mermaid_package_root,
             args.mermaid_dependency_root,
@@ -145,14 +153,25 @@ def main(argv: list[str] | None = None) -> int:
             args.mermaid_chrome_executable,
         )
         fonts = NativeOfficeReaderSelection(mermaid, tuple(args.office_font_file))
-        custodian = collect_native_hosted_originals(
-            source,
-            root / "output/readiness/native-hosted-origin",
-            repository=args.repository,
-            run_id=args.run_id,
-            head_sha=args.revision,
-            deadline=deadline,
-        )
+        if args.native_cell_union:
+            custodian = collect_native_hosted_cell_union(
+                source,
+                root / "output/readiness/native-hosted-origin",
+                repository=args.repository,
+                run_id=args.run_id,
+                head_sha=args.revision,
+                deadline=deadline,
+            )
+        else:
+            custodian = collect_native_hosted_originals(
+                source,
+                root / "output/readiness/native-hosted-origin",
+                repository=args.repository,
+                run_id=args.run_id,
+                head_sha=args.revision,
+                deadline=deadline,
+                cell=args.matrix_cell or None,
+            )
         originals = admit_authenticated_native_originals(
             custodian, source, current_pdfium_providers=providers, deadline=deadline
         )
@@ -163,16 +182,9 @@ def main(argv: list[str] | None = None) -> int:
             source, sdk, args.current_analysis_root, attempts, wheels
         )
         # Admit every Current scope before its first Core or reader import.
-        current_providers = {
-            scope: admit_full_worker_pdfium_provider(selection, current_source, scope=scope, deadline=deadline)
-            for scope in originals
-        }
-        current_runtimes = {
-            scope: admit_pdfium_runtime(
-                current_source, scope=scope, site=selection.site, wheel=selection.wheel, deadline=deadline
-            )
-            for scope in originals
-        }
+        current_selections = tuple((scope, selection) for scope in originals)
+        current_providers = admit_full_worker_pdfium_providers(current_source, current_selections, deadline=deadline)
+        current_runtimes = admit_pdfium_runtimes(current_source, current_selections, deadline=deadline)
         original_operation = NativeReaderOperation(source, deadline, originals, providers, fonts, runtimes)
         original_reader = SnapshotReader(root, native_operation=original_operation)
         from infrastructure.reporting.release_readiness_profile import required_profile
@@ -283,8 +295,36 @@ def main(argv: list[str] | None = None) -> int:
                 timeout=600,
                 operation_deadline=deadline,
             )
-        context = HostedReadbackContext(root_origin, args.repository, args.run_id, args.revision)
-        receipts = [*args.receipt, custodian.native_receipt_binding()["path"]]
+        original_print = collect_auxiliary_print_original(
+            root,
+            root / "output/readiness/auxiliary-print-hosted-origin",
+            repository=args.repository,
+            run_id=args.run_id,
+            head_sha=args.revision,
+            deadline=deadline,
+            environment=dict(os.environ),
+        )
+        from infrastructure.reporting.release_readiness_profile import required_profile
+        from infrastructure.reporting.readiness_receipts import source_fingerprint
+        from infrastructure.project.auxiliary_matrix_plan import matrix_plan, receipt_path
+
+        profile, faults = required_profile(root, SnapshotReader(root), source_fingerprint(root))
+        if faults:
+            raise ValueError("hosted auxiliary reader requires the complete current Source profile")
+        original_matrix = collect_auxiliary_matrix(
+            root,
+            root / ("output/readiness/auxiliary-matrix-live-" + uuid.uuid4().hex),
+            repository=args.repository,
+            run_id=args.run_id,
+            head_sha=args.revision,
+            requirements=profile,
+            deadline=deadline,
+            environment=dict(os.environ),
+        )
+        context = AuxiliaryMatrixHostedContext(
+            root_origin, args.repository, args.run_id, args.revision, original_print, original_matrix
+        )
+        receipts = [*args.receipt, *(binding["path"] for binding in custodian.native_receipt_bindings())]
         if len(set(receipts)) != len(receipts):
             raise ValueError("reader refuses duplicate native/common original receipt ownership")
         # Current and per-format Office owners are opened serially by the
@@ -311,6 +351,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         roots = _assignments(args.root_receipt, pair=True)
         auxiliary = _assignments(args.auxiliary_receipt, pair=False)
+        if set(auxiliary) != {"darwin"}:
+            raise ValueError(
+                "hosted reader accepts only the separate Darwin nomination; Linux cells come from live originals"
+            )
+        auxiliary.update({cell: receipt_path(cell) for cell in matrix_plan(profile)})
         packing = (
             RequiredCandidatePackingInputs(
                 custodian, root / "output/readiness/candidate-transport", args.repository, args.run_id, deadline
@@ -351,6 +396,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         sys.stdout.write("authenticated installed reader refused: " + str(error) + "\n")
         return int(preserve_current_attempts({"exit_code": 2}, attempts)["exit_code"])
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Keep credential nomination private until genuine Source admission."""
+    from infrastructure.project._hosted_api import reader_credential_nomination
+
+    with reader_credential_nomination():
+        return _main(argv)
 
 
 if __name__ == "__main__":

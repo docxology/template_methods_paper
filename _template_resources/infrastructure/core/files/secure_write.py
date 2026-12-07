@@ -9,9 +9,11 @@ import stat
 import time
 from contextlib import suppress, contextmanager
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 _DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_ANCESTOR_FLAGS = getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
 
 
@@ -26,18 +28,23 @@ def _relative_target(root: Path, target: Path) -> tuple[Path, tuple[str, ...], s
         raise ValueError(f"write target escapes confinement root: {target}") from exc
     if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
         raise ValueError(f"write target must name a confined file: {target}")
-    try:
-        root_mode = lexical_root.lstat().st_mode
-    except OSError as exc:
-        raise ValueError(f"confinement root is unavailable: {lexical_root}") from exc
-    if stat.S_ISLNK(root_mode) or not stat.S_ISDIR(root_mode):
-        raise ValueError(f"confinement root must be a real directory: {lexical_root}")
+    _require_lexical_directory(lexical_root)
     return lexical_root, relative.parts[:-1], relative.parts[-1]
 
 
-def _open_directory(parent_fd: int, name: str, *, create: bool) -> int:
+def _require_lexical_directory(path: Path) -> None:
     try:
-        return os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+        mode = path.lstat().st_mode
+    except OSError as exc:
+        raise ValueError(f"confinement root is unavailable: {path}") from exc
+    if not stat.S_ISDIR(mode):
+        raise ValueError(f"confinement root must be a real directory: {path}")
+
+
+def _open_directory(parent_fd: int, name: str, *, create: bool, ancestor: bool = False) -> int:
+    flags = _ANCESTOR_FLAGS if ancestor else _DIRECTORY_FLAGS
+    try:
+        return os.open(name, flags, dir_fd=parent_fd)
     except FileNotFoundError:
         if not create:
             raise
@@ -46,7 +53,7 @@ def _open_directory(parent_fd: int, name: str, *, create: bool) -> int:
         except FileExistsError:
             pass
         try:
-            return os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+            return os.open(name, flags, dir_fd=parent_fd)
         except OSError as exc:
             raise ValueError(f"refusing symlink component or non-directory write component: {name}") from exc
     except OSError as exc:
@@ -67,16 +74,19 @@ def _open_parent(
         or any(type(value) is not int or value < 0 for value in expected_root_identity)
     ):
         raise ValueError("expected_root_identity must be an exact nonnegative integer pair")
+    # Strict ancestors need search only. The selected root and its descendants
+    # keep readable handles, including the final parent used by fsync.
+    root_parts = root.parts[1:]
     try:
-        anchor_fd = os.open(root.anchor, _DIRECTORY_FLAGS)
+        anchor_fd = os.open(root.anchor, _ANCESTOR_FLAGS if root_parts else _DIRECTORY_FLAGS)
     except OSError as exc:
         raise ValueError(f"cannot open confinement root without following symlinks: {root}") from exc
     opened = [anchor_fd]
     current = anchor_fd
     bindings: list[tuple[int, str, int]] = []
     try:
-        for part in root.parts[1:]:
-            child = _open_directory(current, part, create=False)
+        for index, part in enumerate(root_parts):
+            child = _open_directory(current, part, create=False, ancestor=index < len(root_parts) - 1)
             bindings.append((current, part, child))
             current = child
             opened.append(current)
@@ -130,6 +140,42 @@ def _directory_identity_matches(
         _close_all(opened)
 
 
+@dataclass(frozen=True)
+class HeldDirectory:
+    """A confined directory descriptor borrowed during the holding context."""
+
+    descriptor: int
+    _root: Path
+    _parts: tuple[str, ...]
+    _root_identity: tuple[int, int]
+
+    def matches_path(self) -> bool:
+        """Check that the original lexical path still names this directory."""
+        return _directory_identity_matches(self._root, self._parts, self.descriptor, self._root_identity)
+
+
+@contextmanager
+def hold_confined_directory(
+    root: Path,
+    relative: Path,
+    *,
+    expected_root_identity: tuple[int, int],
+    create: bool = False,
+) -> Iterator[HeldDirectory]:
+    """Hold a directory and all ancestors without following any symlink."""
+    root = root.absolute()
+    if ".." in root.parts or relative.anchor or ".." in relative.parts:
+        raise ValueError("held directory must stay within its confinement root")
+    _require_lexical_directory(root)
+    descriptor, opened = _open_parent(
+        root, relative.parts, create=create, expected_root_identity=expected_root_identity
+    )
+    try:
+        yield HeldDirectory(descriptor, root, relative.parts, expected_root_identity)
+    finally:
+        _close_all(opened)
+
+
 def _reject_existing_symlink(parent_fd: int, filename: str) -> None:
     try:
         metadata = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
@@ -141,9 +187,12 @@ def _reject_existing_symlink(parent_fd: int, filename: str) -> None:
         raise ValueError(f"refusing to replace directory write target: {filename}")
 
 
-def _create_temporary(parent_fd: int, filename: str) -> tuple[int, str]:
+def _create_temporary(parent_fd: int) -> tuple[int, str]:
     for _ in range(64):
-        temporary = f".{filename}.{secrets.token_hex(12)}.tmp"
+        # A valid destination can already approach the filesystem's component
+        # limit, especially with multibyte names. Keep the sibling temporary
+        # name independent of it while retaining exclusive random allocation.
+        temporary = f".template-write-{secrets.token_hex(12)}.tmp"
         try:
             return os.open(temporary, _FILE_FLAGS, 0o600, dir_fd=parent_fd), temporary
         except FileExistsError:
@@ -151,7 +200,7 @@ def _create_temporary(parent_fd: int, filename: str) -> tuple[int, str]:
     raise OSError("could not allocate a unique confined temporary file")
 
 
-def _write_all(descriptor: int, content: bytes, mode: int = 0o644) -> None:
+def _write_all(descriptor: int, content: bytes, mode: int = 0o644, *, sync: bool = True) -> None:
     remaining = memoryview(content)
     while remaining:
         written = os.write(descriptor, remaining)
@@ -159,7 +208,8 @@ def _write_all(descriptor: int, content: bytes, mode: int = 0o644) -> None:
             raise OSError("short write while persisting confined evidence")
         remaining = remaining[written:]
     os.fchmod(descriptor, mode)
-    os.fsync(descriptor)
+    if sync:
+        os.fsync(descriptor)
 
 
 def atomic_write_text_confined(
@@ -192,9 +242,12 @@ def atomic_write_bytes_confined(
     *,
     mode: int = 0o644,
     expected_root_identity: tuple[int, int] | None = None,
+    sync: bool = True,
 ) -> None:
     """Atomically persist exact binary bytes with the text writer's confinement."""
-    _atomic_write_bytes_confined(root, target, content, mode=mode, expected_root_identity=expected_root_identity)
+    _atomic_write_bytes_confined(
+        root, target, content, mode=mode, expected_root_identity=expected_root_identity, sync=sync
+    )
 
 
 def atomic_write_bytes_confined_observed(
@@ -221,6 +274,7 @@ def _atomic_write_bytes_confined(
     *,
     mode: int = 0o644,
     expected_root_identity: tuple[int, int] | None = None,
+    sync: bool = True,
 ) -> tuple[int, int, int, int, int]:
     """Atomically persist exact binary bytes with the text writer's confinement."""
     if not isinstance(content, bytes):
@@ -233,8 +287,8 @@ def _atomic_write_bytes_confined(
     temporary_name = ""
     try:
         _reject_existing_symlink(parent_fd, filename)
-        temporary_fd, temporary_name = _create_temporary(parent_fd, filename)
-        _write_all(temporary_fd, content, mode)
+        temporary_fd, temporary_name = _create_temporary(parent_fd)
+        _write_all(temporary_fd, content, mode, sync=sync)
         if not _directory_identity_matches(lexical_root, parent_parts, parent_fd, expected_root_identity):
             raise ValueError("write parent changed during confined atomic write")
         os.replace(
@@ -244,7 +298,8 @@ def _atomic_write_bytes_confined(
             dst_dir_fd=parent_fd,
         )
         temporary_name = ""
-        os.fsync(parent_fd)
+        if sync:
+            os.fsync(parent_fd)
         if not _directory_identity_matches(lexical_root, parent_parts, parent_fd, expected_root_identity):
             raise ValueError("write parent changed during confined atomic write")
         written = os.fstat(temporary_fd)
@@ -458,4 +513,6 @@ __all__ = [
     "append_text_confined",
     "unlink_confined",
     "confined_file_lock",
+    "HeldDirectory",
+    "hold_confined_directory",
 ]

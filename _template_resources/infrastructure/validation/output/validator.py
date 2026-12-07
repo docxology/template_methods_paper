@@ -73,16 +73,14 @@ _RENDER_FORMAT_BY_SUBDIR = {
 
 def _stable_category_required(
     category: str,
-    enabled_formats: Collection[str] | None,
-    *,
-    require_pdf: bool,
+    enabled_formats: Collection[str],
 ) -> bool:
     """Return whether an empty stable category is actionable for this run."""
 
     if category == "pdf":
-        return require_pdf
+        return "pdf" in enabled_formats
     format_name = _RENDER_FORMAT_BY_SUBDIR.get(category)
-    if format_name is not None and enabled_formats is not None:
+    if format_name is not None:
         return format_name in enabled_formats
     return category not in OPTIONAL_OUTPUT_SUBDIRS
 
@@ -119,7 +117,7 @@ def validate_copied_outputs(
     output_dir: Path,
     *,
     project_name: str | None = None,
-    enabled_formats: Collection[str] | None = None,
+    enabled_formats: Collection[str],
     manuscript_dir: Path | None = None,
     inventory: StableOutputInventory | None = None,
     slides_profile: str = "archive",
@@ -127,9 +125,8 @@ def validate_copied_outputs(
     """Validate all project outputs were copied successfully.
 
     Checks:
-    - When ``enabled_formats`` is supplied, validates exactly those canonical
-      copied artifacts and rejects canonical artifacts for disabled formats.
-    - Otherwise preserves the legacy combined-PDF lookup contract.
+    - Validates the explicitly enabled canonical copied artifacts and rejects
+      canonical artifacts for disabled formats.
     - All expected subdirectories exist (pdf, web, slides, figures, data, reports, simulations, llm, logs)
     - Each directory contains files
     - All files are readable
@@ -138,8 +135,7 @@ def validate_copied_outputs(
         output_dir: Path to top-level output directory.
         project_name: Qualified project name or basename. Defaults to the
             copied output directory name.
-        enabled_formats: Effective render formats. ``None`` preserves the
-            legacy PDF-only behavior for callers that do not have config.
+        enabled_formats: Required effective render formats from current configuration.
         manuscript_dir: Current source manuscript, used to derive exact slide
             deck names when slides are enabled.
         inventory: Optional canonical inventory for the copied tree. Stage 5
@@ -156,52 +152,18 @@ def validate_copied_outputs(
     validation_passed = True
 
     inferred_project_name = project_name or (output_dir.name if "output" in output_dir.parts else None)
-    if enabled_formats is not None:
-        if inferred_project_name is None:
-            logger.error("Cannot validate configured render outputs without a project name")
-            validation_passed = False
-        else:
-            validation_passed = validate_enabled_render_outputs(
-                output_dir,
-                inferred_project_name,
-                enabled_formats,
-                manuscript_dir=manuscript_dir,
-                inventory=inventory,
-                slides_profile=slides_profile,
-            )
+    if inferred_project_name is None:
+        logger.error("Cannot validate configured render outputs without a project name")
+        validation_passed = False
     else:
-        # Preserve the historical PDF contract for callers without an
-        # effective render configuration.
-        combined_pdf_found = False
-        if inferred_project_name:
-            pdf_result = find_combined_pdf(output_dir, inferred_project_name)
-            if pdf_result:
-                _pdf_path, size_mb = pdf_result
-                log_success(f"Combined PDF valid ({size_mb:.2f} MB)", logger)
-                combined_pdf_found = True
-
-        if not combined_pdf_found:
-            logger.error("Combined manuscript PDF missing or empty")
-            if inferred_project_name:
-                logger.error(
-                    f"  Expected: output/{inferred_project_name}/{Path(inferred_project_name).name}_combined.pdf"
-                )
-                logger.error(
-                    f"  Or in: output/{inferred_project_name}/pdf/{Path(inferred_project_name).name}_combined.pdf"
-                )
-                logger.error(
-                    f"  Or in source: projects/{inferred_project_name}/output/pdf/"
-                    f"{Path(inferred_project_name).name}_combined.pdf"
-                )
-                logger.error(
-                    f"  Or in WIP source: projects/working/{inferred_project_name}/output/pdf/"
-                    f"{Path(inferred_project_name).name}_combined.pdf"
-                )
-            else:
-                logger.error("  Expected: output/{project_name}_combined.pdf")
-            logger.error("  → PDF rendering stage may have failed")
-            logger.error("  → Check project output/ directory for the combined PDF")
-            validation_passed = False
+        validation_passed = validate_enabled_render_outputs(
+            output_dir,
+            inferred_project_name,
+            enabled_formats,
+            manuscript_dir=manuscript_dir,
+            inventory=inventory,
+            slides_profile=slides_profile,
+        )
 
     # Check all expected subdirectories
     expected_dirs = {
@@ -218,9 +180,6 @@ def validate_copied_outputs(
         "logs": "Pipeline execution logs",
     }
 
-    # Directories that are optional or populated later in the pipeline
-    optional_dirs = set(OPTIONAL_OUTPUT_SUBDIRS)
-
     _inventory, files_by_subdir = _stable_files_by_subdir(output_dir, inventory)
 
     for dir_name, description in expected_dirs.items():
@@ -233,19 +192,10 @@ def validate_copied_outputs(
                 logger,
             )
         else:
-            if enabled_formats is not None:
-                if _stable_category_required(
-                    dir_name,
-                    enabled_formats,
-                    require_pdf="pdf" in enabled_formats,
-                ):
-                    logger.warning(f"{dir_name}/ has no stable artifacts ({description})")
-                else:
-                    logger.debug(f"{dir_name}/ is not enabled and has no stable artifacts")
-            elif dir_name in optional_dirs:
-                logger.debug(f"{dir_name}/ has no stable artifacts (optional, generated in later stage)")
-            else:
+            if _stable_category_required(dir_name, enabled_formats):
                 logger.warning(f"{dir_name}/ has no stable artifacts ({description})")
+            else:
+                logger.debug(f"{dir_name}/ is not enabled and has no stable artifacts")
 
     return validation_passed
 
@@ -346,10 +296,10 @@ def validate_root_output_structure(repo_root: Path) -> dict[str, Any]:
 def collect_detailed_validation_results(
     output_dir: Path,
     *,
-    require_pdf: bool = True,
     inventory: StableOutputInventory | None = None,
-    enabled_formats: Collection[str] | None = None,
+    enabled_formats: Collection[str],
     inventory_mode: OutputInventoryMode = STABLE_OUTPUT_INVENTORY_MODE,
+    project_name: str | None = None,
 ) -> ValidationResultDict:
     """Collect detailed validation results for reporting.
 
@@ -358,12 +308,11 @@ def collect_detailed_validation_results(
 
     Args:
         output_dir: Path to output directory
-        require_pdf: Whether the effective render configuration requires a PDF
-            deliverable.
         inventory: Optional canonical inventory to reuse across one validation
             run. When omitted it is collected from ``output_dir``.
         enabled_formats: Effective publication formats for required-category
-            diagnostics. ``None`` preserves legacy structure semantics.
+            diagnostics; callers must provide the current effective format set.
+        project_name: Registered selector for the expected combined PDF.
 
     Returns:
         Dictionary with detailed validation results:
@@ -382,10 +331,7 @@ def collect_detailed_validation_results(
     )
     validation_results: ValidationResultDict = {
         "structure": validate_output_structure(
-            output_dir,
-            require_pdf=require_pdf,
-            inventory=current,
-            enabled_formats=enabled_formats,
+            output_dir, inventory=current, enabled_formats=enabled_formats, project_name=project_name
         ),
         "directories": {},
         "file_counts": {},
@@ -420,11 +366,7 @@ def collect_detailed_validation_results(
                 "file_count": 0,
                 "size_mb": "0.00",
             }
-            if _stable_category_required(
-                subdir_name,
-                enabled_formats,
-                require_pdf=require_pdf,
-            ):
+            if _stable_category_required(subdir_name, enabled_formats):
                 validation_results["issues_by_severity"]["warning"].append(
                     f"{subdir_name}/ has no stable publication artifacts"
                 )
@@ -485,27 +427,28 @@ def collect_detailed_validation_results(
 def validate_output_structure(
     output_dir: Path,
     *,
-    require_pdf: bool = True,
     inventory: StableOutputInventory | None = None,
-    enabled_formats: Collection[str] | None = None,
+    enabled_formats: Collection[str],
     inventory_mode: OutputInventoryMode = STABLE_OUTPUT_INVENTORY_MODE,
+    project_name: str | None = None,
 ) -> OutputStructureResult:
     """Validate complete output directory structure.
 
     Checks:
     - Output directory exists
-    - When ``require_pdf`` is true, a combined PDF exists and is > 100KB
+    - When PDF is enabled, a combined PDF exists and is > 100KB
     - All expected subdirectories exist (pdf, web, slides, figures, data, reports, simulations, llm, logs)
     - Each subdirectory contains files
     - All files are readable
 
     Args:
         output_dir: Path to top-level output directory
-        require_pdf: Whether the effective format configuration requires PDF.
         inventory: Optional canonical inventory to reuse across one validation
             run. When omitted it is collected from ``output_dir``.
         enabled_formats: Effective publication formats for required-category
-            diagnostics. ``None`` preserves legacy structure semantics.
+            diagnostics; callers must provide the current effective format set.
+        project_name: Registered selector for the expected combined PDF. When
+            omitted, infer the name from the output directory layout.
 
     Returns:
         Dictionary with structure validation results
@@ -535,7 +478,10 @@ def validate_output_structure(
 
     # Check combined PDF using shared location logic
     path_parts = output_dir.parts
-    if output_dir.name == "output" and "projects" in path_parts:
+    if project_name is not None:
+        # The renderer names the file from the selector, even for a symlinked project.
+        project_name = Path(project_name).name
+    elif output_dir.name == "output" and "projects" in path_parts:
         # Handle source project directory, including typed-subfolder and nested
         # layouts: projects/{name}/output, projects/{type}/{name}/output (e.g.
         # projects/templates/{name}/output), or projects/{program}/{name}/output.
@@ -560,6 +506,7 @@ def validate_output_structure(
     else:
         project_name = None
 
+    require_pdf = "pdf" in enabled_formats
     combined_pdf_found = False
     pdf_file = None
     pdf_size_mb = 0.0
@@ -572,7 +519,7 @@ def validate_output_structure(
             try:
                 candidate.relative_to(output_dir.absolute())
             except ValueError:
-                # Legacy pre-copy validation may resolve the canonical PDF from
+                # Pre-copy validation may resolve the canonical PDF from
                 # ``projects/<qualified>/output/pdf``. Admit that fallback only
                 # when it belongs to its own stable inventory; a Git-ignored
                 # source PDF must not satisfy the copied-output contract.
@@ -627,18 +574,10 @@ def validate_output_structure(
                 "size_mb": round(total_size_mb, 2),
                 "readable": all(f.is_file() for f in files),
                 "optional": subdir_name in OPTIONAL_OUTPUT_SUBDIRS,
-                "required": _stable_category_required(
-                    subdir_name,
-                    enabled_formats,
-                    require_pdf=require_pdf,
-                ),
+                "required": _stable_category_required(subdir_name, enabled_formats),
             }
         else:
-            required = _stable_category_required(
-                subdir_name,
-                enabled_formats,
-                require_pdf=require_pdf,
-            )
+            required = _stable_category_required(subdir_name, enabled_formats)
             result["directory_structure"][subdir_name] = {
                 "exists": False,
                 "files": 0,

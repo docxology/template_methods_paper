@@ -1,9 +1,35 @@
 # Project Management - Quick Reference
 
+Audited acceptance launchers suppress bytecode writes during isolated Python
+startup (`-IB`), including genuine `.pth` imports before the worker body. The
+existing Source audit enables writes only after validating its fresh private
+cache prefix. Public imports still require executed-source and cache-byte
+verification; selected runtime entries remain read-only. Payload preparation
+and portable readback preserve the same exact startup flags and body positions.
+
 Project discovery, validation, and metadata extraction for multi-project support.
+
+Darwin auxiliary print acceptance uses `auxiliary_print_code.py` for the fixed
+audited worker entry and its retained actual Code/cache closure, and
+`auxiliary_print_hosted.py` for independently authenticated same-run Darwin
+artifact collection. Receipt JSON cannot create either live producer custody
+or a completed original. The existing supervisor and whole-operation deadline
+remain authoritative; original nonzero/timeout results never become passes.
 
 `codeowners.py` generates and validates the public-exemplar and sensitive-area
 ownership block in `.github/CODEOWNERS` from the canonical public scope.
+
+`public_acceptance_auxiliary_parallel.py` overlaps owned subprocess supervision
+while resuming Source controllers serially. Its deadline exception retains
+completed results and original child observations without granting acceptance.
+
+`public_root_lane_diagnostics.py` retains each Root lane chunk's
+`process-output.json` and `case-diagnostics.json` under its original ignored
+evidence directory. They preserve captured process
+stdout/stderr and actual pytest failure/skip details with explicit hashes and
+truncation: 256 KiB per process stream, 16 KiB per report field and 1 MiB of report
+text per chunk. Original outcome and timeout receipts remain authoritative;
+these hash-bound diagnostics cannot turn a failed case into acceptance.
 
 `acceptance_fixture_preparation.py` is the stdlib fixture producer and strict
 shared manifest parser. Run its thin entry point with
@@ -51,7 +77,7 @@ print(command.display)
 unexpected = verify_codegraph_scope_payload(codegraph_files_json)
 ```
 
-Use [`docs/guides/codegraph-local.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/guides/codegraph-local.md)
+Use [`docs/guides/codegraph-local.md`](https://github.com/docxology/template/blob/main/docs/guides/codegraph-local.md)
 for the runbook.
 
 If your repository uses “program directories” (a top-level folder containing multiple projects),
@@ -126,9 +152,9 @@ Imported by `core/health.py`, `documentation/active_projects_doc.py`, and
 
 ```python
 from infrastructure.project.public_scope import (
-    PUBLIC_PROJECT_NAMES,      # canonical public exemplar names under projects/templates/
-    public_ci_lint_paths,      # public source, tests, scripts, and notebooks for Ruff
-    public_ci_source_paths,    # import-safe public src/ paths fed to mypy
+    PUBLIC_PROJECT_NAMES,  # canonical public exemplar names under projects/templates/
+    public_ci_lint_paths,  # public source, tests, scripts, and notebooks for Ruff
+    public_ci_source_paths,  # import-safe public src/ paths fed to mypy
 )
 ```
 
@@ -141,9 +167,9 @@ their existing scope helpers and gates.
 
 ### Sidecar Symlink Sync (`linking.py`)
 
-Implements the private-projects sidecar symlink sync described in root
-`CLAUDE.md`. Imported by `orchestration/cli.py`; runs on `run.sh` /
-`python -m infrastructure.orchestration` unless `TEMPLATE_SKIP_LINK_SYNC=1`.
+`orchestration/cli.py` calls the private-projects sidecar symlink sync on `run.sh`
+and `python -m infrastructure.orchestration` unless `TEMPLATE_SKIP_LINK_SYNC=1`.
+The projects guide describes the [sidecar lifecycle](../../projects/AGENTS.md#project-lifecycle).
 `LIFECYCLE_LINK_DIRS` maps each private sidecar subdir to its `projects/<subfolder>/`
 link target (`working/*` → `projects/working/*`, `archive/*` → `projects/archive/*`,
 optional `active/`). Root override: `TEMPLATE_PRIVATE_PROJECTS_ROOT`
@@ -183,7 +209,7 @@ uv run python scripts/gates/public_capabilities.py --ci-matrix-json
 - `installed_acceptance.py` — builds and admits genuine root/public wheels with
   declared provider topology and locked transitives, then probes actual isolated
   installed environments across supported Python minors. See the
-  [installed-wheel matrix](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/development/installed-wheel-matrix.md).
+  [installed-wheel matrix](https://github.com/docxology/template/blob/main/docs/development/installed-wheel-matrix.md).
 - `domain_profile.py` — `load_domain_profile(project_root)` returns a `DomainProfile`
   describing a project's validators, render tracks, and defaults.
 - `experiment_plan.py` — `load_experiment_plan(project_root)` /
@@ -238,6 +264,7 @@ The project module integrates with the analysis pipeline:
 # scripts/pipeline/stage_02_analysis.py uses project discovery
 from infrastructure.project import discover_projects
 
+
 def run_analysis_pipeline():
     projects = discover_projects(repo_root)
 
@@ -254,6 +281,7 @@ Project tests are executed through the test pipeline:
 ```python
 # scripts/pipeline/stage_01_test.py uses project validation
 from infrastructure.project import validate_project_structure
+
 
 def run_project_tests(project_name: str):
     project_dir = repo_root / "projects" / project_name
@@ -300,7 +328,7 @@ authors:
 
 ## Testing
 
-The project module includes tests:
+Run the project module tests from the root of a Template checkout.
 
 ```bash
 # Test project discovery functionality
@@ -413,5 +441,82 @@ POSIX-only and is skipped with a warning on Windows hosts.
 
 - [AGENTS.md](AGENTS.md) - technical documentation
 - [manuscript/README.md](manuscript/README.md) - Manuscript utilities
-- [../../scripts/AGENTS.md](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/scripts/AGENTS.md) - Pipeline integration
-- [../../projects/AGENTS.md](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/projects/AGENTS.md) - Multi-project overview
+- [Template `scripts/AGENTS.md`](https://github.com/docxology/template/blob/main/scripts/AGENTS.md) - Pipeline integration
+- [../../projects/AGENTS.md](https://github.com/docxology/template/blob/main/projects/AGENTS.md) - Multi-project overview
+
+### Project-scoped required auxiliary acceptance
+
+Literature live adapters retain the complete producer run under each cell's
+`literature-originals/`, with a hash-bound index and canonical native receipt,
+before checking capability status. Failed and blocked originals remain available
+in the ordinary auxiliary artifact. Transport uses the existing file/byte bounds
+and original operation deadline; retained diagnostics grant no acceptance.
+
+The capability-group v2 interpreter descriptor uses `executable` and `sha256`
+for the original absolute runtime identity. It is not a repository artifact
+binding. The strict reader still checks that executable and hash against the
+actual producer process and original runtime; both generic artifact walkers
+retain their absolute-path refusals. Group v1 DATA remains retained historical
+evidence and is never rewritten or upgraded to grant current admission.
+
+Disposable Pitch pipelines obtain repository facts from the complete original
+Root as explicitly bound DATA. `public_acceptance_auxiliary_reference.py`
+admits its actual Git HEAD and Source fingerprint with `PublicReference` under
+the original auxiliary deadline, then nominates the three existing
+`TEMPLATE_PUBLIC_REFERENCE_*` fields. The copied execution source still has no
+Git metadata; the DATA root never becomes an import path. Preserve both the
+held reference's final unchanged check and Pitch's `ReferenceSession` closure.
+Missing or conflicting source custody must fail rather than use invented Git
+facts or a different SDK.
+
+`auxiliary_matrix_plan.py` partitions every Linux-owned auxiliary requirement
+into one complete serial operation per public project and a separate Root
+checks cell. `public_acceptance_auxiliary_cli --matrix-json` emits this Source
+matrix; `--matrix-cell <cell> --timeout-seconds 1800` executes one whole cell.
+The hosted workflow admits four concurrent cells. This deliberately changes
+aggregate scheduling and compute allowance from the former global operation.
+It does not qualify earlier failed invocations or remove any gate.
+
+`auxiliary_matrix_hosted.py` live-authenticates each unique same-run producer,
+attempt, artifact and archive digest through the fixed GitHub read API. Its
+immutable original retains the existing reader deadline. Candidate and fresh
+release readers use `auxiliary_matrix_validation.py` to require the full
+disjoint gate union and every original project graph. Parsed metadata cannot
+construct this authority. Root's six artifacts, Darwin print custody and full
+native-format custody retain their separate owners.
+
+Nested pipeline supervisors forward up to 256 KiB of each original console
+stream into the retained outer worker streams while execution is active.
+Progress lines identify preparation and launch; all forwarded text is
+diagnostic only. It cannot replace original process or completion receipts.
+
+The Source-only Active refresh observer lives in active_pipeline_diagnostics.py. It reads the actual project's literal REQUIRED_OUTPUTS registry without importing domain code, records confined phase hashes and bounded raw generated JSON/compiled sections, and invokes genuine project validators under the nominated interpreter with physical-source checks. Missing, malformed, oversized, linked, and foreign-source observations remain unavailable; diagnostic records grant no acceptance. Run it as python -m infrastructure.project.active_pipeline_diagnostics with the selected project src and current Root on PYTHONPATH.
+
+The public_acceptance_literature_readback.py selected-cell diagnostic consumes
+one completed same-SHA ARL workflow artifact through fixed authenticated read
+APIs. It preserves the downloaded ZIP and exact run/job/artifact observations,
+refuses occupied or incomplete originals, and runs the full independent reader
+on a new read-only import. Select diagnostic_arl_readback in the registered
+native-preflight workflow and supply the producer run, attempt and exact SHA;
+keep that branch frozen through both dispatches. It starts no provider/model
+work and does not authorize aggregate acceptance or release.
+
+
+`public_root_policy_census.py` composes the existing original canonical census,
+same-environment family ledger and optional existing draft author. Review
+classifications are exhaustive Source JSON with exact module/family/source and
+member/fixture-observation hashes; the helper only binds the fresh census
+identities into new decision DATA. Only canonical Linux 3.14 emits a draft;
+other supported targets independently collect and check the same template.
+Neither collection nor a draft installs policy or grants runtime/release acceptance.
+
+### Portable project-test measurement custody
+
+`public_acceptance_pipeline_measurement.py` retains the genuine pipeline child's
+executor-held test-measurement anchor and every original project artifact. The
+portable v2 pipeline manifest binds the unchanged raw measurement, coverage JSON,
+coverage database and all declared callbacks to canonical current-root copies.
+Its independent reader checks the complete inventory, original coordinates,
+Source/runtime/run context, actual callback outcomes and branch coverage.
+Pipeline child stream files are created and exported in the same Source-owned
+outer cell coordinate; raw process JSON is never rewritten during export.

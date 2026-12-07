@@ -64,18 +64,18 @@ fond_path = resolve_fond_root(Path("."), "templates/template_bibliography")
 ```python
 @dataclass
 class FondInfo:
-    name: str              # Directory name
-    path: Path             # Absolute path
-    fond_type: str         # "type" field from fonds.yaml, or "generic"
-    has_data: bool         # Has data/ directory
-    has_manuscript: bool   # Has manuscript/ directory
-    metadata: dict         # Raw fonds.yaml content
-    program: str           # Parent program dir ("" for standalone)
+    name: str  # Directory name
+    path: Path  # Absolute path
+    fond_type: str  # "type" field from fonds.yaml, or "generic"
+    has_data: bool  # Has data/ directory
+    has_manuscript: bool  # Has manuscript/ directory
+    metadata: dict  # Raw fonds.yaml content
+    program: str  # Parent program dir ("" for standalone)
 
     @property
     def qualified_name(self) -> str: ...  # "name" or "program/name"
     @property
-    def is_valid(self) -> bool: ...        # True iff has_data
+    def is_valid(self) -> bool: ...  # True iff has_data
 ```
 
 ### `validation.py` (re-exported from `infrastructure.fonds`)
@@ -116,12 +116,17 @@ is_valid, message = validate_fond_structure(Path("fonds/my_bibliography"))
 - `LIFECYCLE_LINK_DIRS: dict[str, str]` — `{"working": "fonds/working", "archive": "fonds/archive"}`.
 - `PROTECTED_NAMES: frozenset[str]` — bare exemplar names; syncer never touches.
 - `ENV_VAR = "TEMPLATE_FONDS_ROOT"`, `SKIP_ENV_VAR = "TEMPLATE_SKIP_FOND_LINK_SYNC"`.
+- The command itself is not written here: `_build_parser`/`main` delegate to `infrastructure.core.sidecar_linking.build_link_sync_parser`/`run_link_sync_cli`, which own the shared flag contract and delta printing for all four resource trees.
 
 ```python
 @dataclass
 class LinkSyncResult:
-    created: list[str]; updated: list[str]; removed: list[str]; skipped: list[str]
+    created: list[str]
+    updated: list[str]
+    removed: list[str]
+    skipped: list[str]
     private_root: Path | None
+
     @property
     def changed(self) -> bool: ...
     def summary(self) -> str: ...
@@ -140,9 +145,9 @@ uv run python -m infrastructure.fonds.linking --private-root /path/to/fonds
 
 A valid fond must have:
 - `fonds.yaml` — manifest (required by `validate_fond_structure`)
-- `data/` — resource data (required)
+- `<fond>/data/` — resource data (required)
 
-Optional: `manuscript/`, `scripts/`, `tests/`
+Optional: `<fond>/manuscript/`, `<fond>/scripts/`, `<fond>/tests/`
 
 Unlike projects, no Python code is required — fonds are passive data stores.
 

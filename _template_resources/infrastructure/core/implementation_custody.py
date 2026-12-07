@@ -11,6 +11,7 @@ import base64
 import csv
 import hashlib
 import io
+import json
 import math
 import os
 import re
@@ -18,10 +19,11 @@ import sys
 import sysconfig
 import time
 import tomllib
-from email.parser import BytesParser
-from importlib.metadata import PackageNotFoundError, distribution, distributions
+from email.parser import BytesParser, HeaderParser
+from importlib.metadata import Distribution, distributions
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from infrastructure.core.bytecode_audit import verify_executed_source_code
 from infrastructure.core.pipeline.fingerprints import verify_loaded_implementation
@@ -31,37 +33,54 @@ PACKAGE = "research-project-template"
 SCHEMA = "template/implementation-custody/1"
 
 
+class MissingSelectedDistributionMetadata(ValueError):
+    """The imported installed provider has no metadata in its own selected site."""
+
+
 def _package_identity(value: str) -> str:
     return re.sub(r"[-_.]+", "-", value).lower()
 
 
 def _regular_bytes(path: Path, *, max_bytes: int = 64 * 1024 * 1024) -> bytes:
     """Read a bounded regular file without accepting symlink ancestry/replacement."""
-    import stat
-
     path = path.absolute()
     with anchored_parent(path) as parent:
         if parent is None:
             raise ValueError("implementation custody requires an existing regular file")
-        descriptor = os.open(path.name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK, dir_fd=parent)
-        try:
-            before = os.fstat(descriptor)
-            if not stat.S_ISREG(before.st_mode) or before.st_size > max_bytes:
-                raise ValueError("implementation custody requires a bounded regular file")
-            chunks = []
-            size = 0
-            while chunk := os.read(descriptor, min(1024 * 1024, max_bytes + 1)):
-                chunks.append(chunk)
-                size += len(chunk)
-                if size > max_bytes:
-                    raise ValueError("implementation file grew beyond its byte ceiling")
-            after = os.fstat(descriptor)
-            current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-            if observation(before) != observation(after) or observation(after) != observation(current):
-                raise ValueError("implementation file changed while consumed")
-            return b"".join(chunks)
-        finally:
-            os.close(descriptor)
+        return _regular_bytes_at(parent, path.name, max_bytes=max_bytes)
+
+
+def _regular_bytes_at(
+    parent: int,
+    name: str,
+    *,
+    max_bytes: int = 64 * 1024 * 1024,
+    expected: os.stat_result | None = None,
+) -> bytes:
+    """Read a leaf through a caller-held, closing-checked physical directory."""
+    import stat
+
+    descriptor = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK, dir_fd=parent)
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode) or before.st_size > max_bytes:
+            raise ValueError("implementation custody requires a bounded regular file")
+        if expected is not None and observation(before) != observation(expected):
+            raise ValueError("implementation file changed before consumption")
+        chunks = []
+        size = 0
+        while chunk := os.read(descriptor, min(1024 * 1024, max_bytes + 1)):
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > max_bytes:
+                raise ValueError("implementation file grew beyond its byte ceiling")
+        after = os.fstat(descriptor)
+        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if observation(before) != observation(after) or observation(after) != observation(current):
+            raise ValueError("implementation file changed while consumed")
+        return b"".join(chunks)
+    finally:
+        os.close(descriptor)
 
 
 def _sha(raw: bytes) -> str:
@@ -138,7 +157,10 @@ def source_file_manifest(
                         raise ValueError("implementation directory changed before traversal")
                     visit(path, child, depth + 1)
             elif path.suffix in suffixes:
-                result[path.relative_to(root).as_posix()] = _sha(_regular_bytes(path))
+                # The traversal already holds every ancestor until its closing
+                # identity check. Read relative to that same directory instead
+                # of reopening the entire ancestry once for every source file.
+                result[path.relative_to(root).as_posix()] = _sha(_regular_bytes_at(descriptor, name, expected=metadata))
             check_deadline()
         if names != names_in(descriptor, expected_count=len(names)):
             raise ValueError("implementation directory changed during traversal")
@@ -174,20 +196,86 @@ def source_file_bytes(path: Path) -> bytes:
     return _regular_bytes(path)
 
 
+def _distribution_name_version(item: Distribution) -> list[str]:
+    """Read Name and Version headers without email-parsing multi-KB descriptions."""
+    raw = item.read_text("METADATA") or item.read_text("PKG-INFO")
+    if raw:
+        header_end = re.search(r"\r?\n\r?\n|\r\r", raw)
+        headers = HeaderParser().parsestr(raw[: header_end.start()] if header_end else raw)
+        name = headers.get("Name", "")
+        version = headers.get("Version")
+        if (
+            isinstance(name, str)
+            and isinstance(version, str)
+            and not any(separator in value for value in (name, version) for separator in ("\n", "\r"))
+        ):
+            return [name, version]
+    metadata = item.metadata
+    return [str(metadata.get("Name", "")), metadata["Version"]]
+
+
 def runtime_identity() -> dict[str, Any]:
-    """Bind the actual interpreter and only its installed site-package metadata."""
-    binary = Path(sys.executable).resolve()
-    packages = sorted(
-        [str(item.metadata.get("Name", "")), item.version]
+    """Bind the venv-selecting launcher separately from physical executable bytes."""
+    launcher = Path(sys.executable).absolute()
+    binary = launcher.resolve()
+    packages = [
+        _distribution_name_version(item)
         for item in distributions(path=sorted({sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}))
-    )
+    ]
+    packages.sort()
     return {
+        "python_launcher": str(launcher),
         "python_executable": str(binary),
         "python_sha256": _sha(_regular_bytes(binary)),
         "python_version": sys.version,
         "implementation": sys.implementation.name,
         "packages": packages,
     }
+
+
+def _checkout_distribution_matches(selected: Distribution, package_root: Path, checkout_root: Path) -> bool:
+    """Nominate supplementary metadata only for this actual editable checkout."""
+    files = selected.files
+    if files is None:
+        raise ValueError("selected platform distribution lacks its declared file set")
+    site_root = Path(str(selected.locate_file(""))).absolute()
+    checkout_root = checkout_root.absolute()
+    for name in files:
+        relative = PurePosixPath(str(name))
+        if ".." in relative.parts or relative.is_absolute():
+            continue
+        if len(relative.parts) == 1 and relative.suffix == ".pth":
+            for line in _regular_bytes(site_root / relative).decode("utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith(("#", "import ", "import\t")):
+                    continue
+                directory = Path(os.path.abspath(site_root / line))
+                if directory.is_relative_to(checkout_root) and package_root.is_relative_to(directory):
+                    return True
+        elif (
+            len(relative.parts) == 2 and relative.parts[0].endswith(".dist-info") and relative.name == "direct_url.json"
+        ):
+            origin = json.loads(_regular_bytes(site_root / relative))
+            if not isinstance(origin, dict):
+                raise ValueError("selected platform direct URL must be an object")
+            directory_info = origin.get("dir_info")
+            if not isinstance(directory_info, dict) or directory_info.get("editable") is not True:
+                continue
+            url = origin.get("url")
+            if not isinstance(url, str):
+                raise ValueError("selected editable distribution requires a local directory URL")
+            parsed = urlsplit(url)
+            directory = Path(unquote(parsed.path))
+            if (
+                parsed.scheme == "file"
+                and parsed.netloc in {"", "localhost"}
+                and not parsed.query
+                and not parsed.fragment
+                and directory.is_absolute()
+                and directory == checkout_root
+            ):
+                return True
+    return False
 
 
 def _distribution_custody(
@@ -198,13 +286,35 @@ def _distribution_custody(
     entrypoints: frozenset[str] = frozenset(
         {"research-template", "research-template.exe", "research-template-script.py"}
     ),
+    public_modules: frozenset[str] = frozenset(),
+    checkout_root: Path | None = None,
 ) -> dict[str, Any] | None:
-    try:
-        selected = distribution(package)
-    except PackageNotFoundError:
+    # A checkout's generated src/*.egg-info may precede its installed editable
+    # metadata on sys.path. Only the actual runtime's installation sites may
+    # nominate supplementary metadata, and only when it names this editable
+    # checkout. A separate noneditable wheel is a different provider plane.
+    # Installed/custom-target source
+    # instead nominates its own real provider parent, never another sys.path
+    # provider with the same name.
+    roots = (
+        sorted({sysconfig.get_path("purelib"), sysconfig.get_path("platlib")})
+        if checkout_root is not None
+        else [str(package_root.parent)]
+    )
+    candidates = tuple(distributions(name=package, path=roots))
+    if checkout_root is not None:
+        candidates = tuple(
+            item for item in candidates if _checkout_distribution_matches(item, package_root, checkout_root)
+        )
+    if not candidates:
         if installed:
-            raise ValueError("installed implementation lacks selected distribution metadata") from None
+            raise MissingSelectedDistributionMetadata(
+                "installed implementation lacks selected distribution metadata"
+            ) from None
         return None
+    if len(candidates) != 1:
+        raise ValueError("selected platform distribution metadata is ambiguous")
+    selected = candidates[0]
     files = selected.files
     if files is None:
         raise ValueError("selected platform distribution lacks its declared file set")
@@ -229,9 +339,11 @@ def _distribution_custody(
     entries: dict[str, list[str]] = {}
     actual_files: dict[str, str] = {}
     source_files: dict[str, str] = {}
+    companion_files: dict[str, str] = {}
     metadata_directory = PurePosixPath(record_name).parent
     site_root = Path(str(selected.locate_file(""))).absolute()
     scripts_root = Path(sysconfig.get_path("scripts")).absolute()
+    module_files = frozenset(name + ".py" for name in public_modules)
     for row in csv.reader(io.StringIO(record.decode("utf-8"))):
         if (
             len(row) != 3
@@ -248,13 +360,14 @@ def _distribution_custody(
         in_package = location.is_relative_to(package_root)
         in_metadata = location.is_relative_to(site_root / metadata_directory)
         entrypoint = location.parent == scripts_root and location.name in entrypoints
+        public_module = location.parent == site_root and location.name in module_files
         editable = (
             not installed
             and location.parent == site_root
             and package.replace("-", "_") in location.name
             and location.suffix in {".pth", ".py"}
         )
-        if not (in_package or in_metadata or entrypoint or editable):
+        if not (in_package or in_metadata or entrypoint or editable or public_module):
             raise ValueError("selected platform RECORD escapes its public package/metadata/entrypoint scope")
         entries[name] = [declared_hash, declared_size]
         # Installers may append cache files with empty hash/size. Fresh owned
@@ -262,7 +375,8 @@ def _distribution_custody(
         if "__pycache__" in relative.parts and location.suffix == ".pyc":
             continue
         raw = _regular_bytes(location)
-        actual_files[name] = _sha(raw)
+        digest = hashlib.sha256(raw).digest()
+        actual_files[name] = digest.hex()
         if name != record_name and (not declared_hash or not declared_size):
             raise ValueError("selected distribution file lacks exact RECORD hash/size custody")
         if declared_size and (not declared_size.isdecimal() or int(declared_size) != len(raw)):
@@ -271,16 +385,20 @@ def _distribution_custody(
             algorithm, separator, expected = declared_hash.partition("=")
             if algorithm != "sha256" or not separator:
                 raise ValueError("selected platform RECORD requires SHA-256 file hashes")
-            actual = base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+            actual = base64.urlsafe_b64encode(digest).decode().rstrip("=")
             if actual != expected:
                 raise ValueError("installed platform file differs from its declared RECORD hash")
         if in_package and location.suffix == ".py":
             if not declared_hash or not declared_size:
                 raise ValueError("installed public Python source lacks exact RECORD custody")
-            source_files[location.relative_to(package_root).as_posix()] = _sha(raw)
+            source_files[location.relative_to(package_root).as_posix()] = actual_files[name]
+        if public_module:
+            companion_files[location.name] = actual_files[name]
     if set(entries) != {str(path) for path in files}:
         raise ValueError("selected distribution file set differs from its RECORD")
     if installed:
+        if not module_files.issubset(entries):
+            raise ValueError("installed dependency omitted a declared companion module")
         actual_source = _python_files(package_root)
         if source_files != actual_source:
             raise ValueError("installed public Python differs from the declared distribution source file set")
@@ -292,11 +410,19 @@ def _distribution_custody(
         "declared_files": entries,
         "file_sha256": actual_files,
         "public_python": source_files,
+        # Keep package-relative names stable: a top-level companion may have
+        # the same basename as the package's own __init__.py.
+        "companion_python": companion_files,
     }
 
 
 def capture_dependency_custody(
-    package: str, source_root: Path, *, checkout_root: Path | None = None, fresh_pycache_prefix: Path | None = None
+    package: str,
+    source_root: Path,
+    *,
+    checkout_root: Path | None = None,
+    fresh_pycache_prefix: Path | None = None,
+    public_modules: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Bind an explicitly selected real dependency without inventing checkout files.
 
@@ -306,6 +432,10 @@ def capture_dependency_custody(
     """
     if not isinstance(package, str) or not package or any(value in package for value in ("/", "\\", "\x00")):
         raise ValueError("dependency custody requires an explicit package identity")
+    if type(public_modules) is not frozenset or any(
+        not isinstance(name, str) or not name.isidentifier() for name in public_modules
+    ):
+        raise ValueError("dependency companion modules require exact top-level Python identifiers")
     source_root = source_root.absolute()
     files = _python_files(source_root)
     if not files:
@@ -322,7 +452,12 @@ def capture_dependency_custody(
         for name in ("pyproject.toml", "uv.lock"):
             files["checkout/" + name] = source_file_digest(root / name)
     metadata = _distribution_custody(
-        source_root, installed=checkout_root is None, package=package, entrypoints=frozenset()
+        source_root,
+        installed=checkout_root is None,
+        package=package,
+        entrypoints=frozenset(),
+        public_modules=public_modules,
+        checkout_root=checkout_root,
     )
     if checkout_root is not None and metadata is not None and declared.get("version") != metadata["version"]:
         raise ValueError("dependency checkout version differs from selected installed metadata")
@@ -371,7 +506,7 @@ def capture_implementation_custody(*, fresh_pycache_prefix: Path | None = None) 
         if prefix.is_symlink() or any(parent.is_symlink() for parent in prefix.parents):
             raise ValueError("fresh bytecode prefix cannot traverse symlinks")
         verify_fresh_module_bytecode(package_root, prefix)
-    metadata = _distribution_custody(package_root, installed=not checkout)
+    metadata = _distribution_custody(package_root, installed=not checkout, checkout_root=root if checkout else None)
     if checkout:
         declared = tomllib.loads(_regular_bytes(root / "pyproject.toml").decode("utf-8"))["project"]
         if declared.get("name") != PACKAGE or declared.get("version") != infrastructure.__version__:
@@ -439,6 +574,7 @@ def _format_bytecode_audit_bootstrap(
 
 
 __all__ = [
+    "MissingSelectedDistributionMetadata",
     "capture_implementation_custody",
     "capture_dependency_custody",
     "runtime_identity",

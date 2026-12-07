@@ -31,6 +31,7 @@ from infrastructure.reporting.release_readiness_snapshot import (
 )
 
 RENDERER_SCHEMA = "template-source-native-renderer-command-v1"
+WEB_RENDERER_SCHEMA = "template-source-native-renderer-web-command-v2"
 RENDERER_FIELDS = frozenset(
     {
         "schema_version",
@@ -60,30 +61,67 @@ class _StageScope:
     artifacts: dict[str, str] = field(default_factory=dict)
 
     def verify(self) -> SnapshotReader:
+        owner, source, specification, directory = self.owner, self.source, self.specification, self.directory
+        artifacts, current_scope = self.artifacts, _CURRENT.get()
+        held_artifacts = dict(artifacts)
+
+        def check_scope() -> None:
+            if (
+                self.owner is not owner
+                or self.source is not source
+                or self.specification is not specification
+                or self.directory is not directory
+                or self.artifacts is not artifacts
+                or artifacts != held_artifacts
+                or _CURRENT.get() is not current_scope
+                or current_native_producer_operation() is not owner
+                or owner.source is not source
+                or owner.owner_pid != os.getpid()
+            ):
+                raise ValueError(
+                    "native stage DATA scope differs from its actual live independently admitted child owner"
+                )
+
+        check_scope()
+        reader = SnapshotReader(source.bindings.current_root, native_producer_operation=owner)
+        with owner._verification_guard(reader, run_id=owner.run_id, deadline=owner.deadline):
+            check_scope()
+            try:
+                self._verify_data(reader, owner, source, specification, directory)
+            finally:
+                check_scope()
+        check_scope()
+        self._verify_data(reader, owner, source, specification, directory)
+        if not reader.unchanged():
+            raise ValueError("native stage DATA scope changed during complete Source closure")
+        return reader
+
+    def _verify_data(
+        self,
+        reader: SnapshotReader,
+        owner: NativeProducerOperation,
+        source: NativeSourceContext,
+        specification: ArtifactSnapshot,
+        directory: Path,
+    ) -> None:
+        """Fixed scope comparisons; no Source admission or returned authority."""
         from infrastructure.reporting.native_stage_child import directory_identity
 
-        if (
-            current_native_producer_operation() is not self.owner
-            or self.owner.source is not self.source
-            or self.owner.owner_pid != os.getpid()
-        ):
-            raise ValueError("native stage DATA scope differs from its actual live independently admitted child owner")
-        reader = SnapshotReader(self.source.bindings.current_root, native_producer_operation=self.owner)
-        self.owner.verify(reader, run_id=self.owner.run_id, deadline=self.owner.deadline)
-        held = reader.read(self.specification.relative)
+        held = reader.read(specification.relative)
         spec = held.json_object()
         validate_specification(spec)
         if (
-            held.sha256 != self.specification.sha256
-            or spec["run_id"] != self.owner.run_id
-            or spec["source"] != json.loads(self.source.descriptor(spec["scope"], deadline=self.owner.deadline))
+            held.sha256 != specification.sha256
+            or held.content != specification.content
+            or spec["run_id"] != owner.run_id
+            or spec["source"] != json.loads(source._descriptor_data(spec["scope"], deadline=owner.deadline))
             or spec["parent_pid"] != os.getppid()
-            or self.directory != reader.root / spec["directory"]
-            or self.directory != self.owner.stage_scope_directory(spec["scope"])
-            or directory_identity(self.directory) != tuple(spec["directory_identity"])
+            or spec["deadline_monotonic"] != owner.deadline
+            or directory != reader.root / spec["directory"]
+            or directory != owner._stage_scope_directory_data(spec["scope"])
+            or directory_identity(directory) != tuple(spec["directory_identity"])
         ):
             raise ValueError("native stage DATA scope lost its actual parent specification or physical directory")
-        return reader
 
 
 _CURRENT: ContextVar[_StageScope | None] = ContextVar("template_actual_native_stage_scope", default=None)
@@ -133,20 +171,70 @@ def _actual_native_stage_scope(owner: NativeProducerOperation, specification: Ar
         _CURRENT.reset(token)
 
 
-def current_native_stage_directory(*, require_render: bool = False) -> Path | None:
+def _render_stage(spec: dict[str, Any]) -> bool:
+    return bool(
+        spec["protocol"] == "stage"
+        and spec["stage_key"] == "render_pdf"
+        and spec["script"]["path"] == "scripts/pipeline/stage_03_render.py"
+    )
+
+
+def _standalone_analysis_leaf(spec: dict[str, Any]) -> bool:
+    """Match a Source-discovered analysis leaf, not its parent pipeline stage."""
+    script = spec["script"]["path"]
+    prefix = f"projects/{spec['scope']}/"
+    return bool(
+        spec["protocol"] == "analysis"
+        and script.startswith(prefix)
+        and spec["stage_key"] == "analysis:" + script.removeprefix(prefix)
+    )
+
+
+def _validate_stage_launch(
+    spec: dict[str, Any],
+    *,
+    require_render: bool = False,
+    require_analysis: bool = False,
+    require_validate: bool = False,
+    expected_scope: str | None = None,
+) -> None:
+    if sum((require_render, require_analysis, require_validate)) > 1:
+        raise ValueError("native stage admission requires one exact role")
+    if require_validate and (
+        spec["protocol"] != "stage"
+        or spec["stage_key"] != "validate"
+        or spec["script"]["path"] != "scripts/pipeline/stage_04_validate.py"
+    ):
+        raise ValueError("native validation diagnostics require the exact actual Source validation stage")
+    if expected_scope is not None and spec["scope"] != expected_scope:
+        raise ValueError("native Mermaid output scope differs from the actual admitted Source stage")
+    if require_render or require_analysis:
+        admitted = _render_stage(spec) if require_render else _standalone_analysis_leaf(spec)
+        if not admitted:
+            if require_render:
+                raise ValueError("native renderer launch requires the exact actual Source render stage")
+            raise ValueError("native analysis Mermaid launch requires the exact actual Source analysis leaf")
+
+
+def current_native_stage_directory(
+    *,
+    require_render: bool = False,
+    require_analysis: bool = False,
+    require_validate: bool = False,
+    expected_scope: str | None = None,
+) -> Path | None:
     """Return verified child DATA location; a path never admits Source or tools."""
     context = _CURRENT.get()
     if context is None:
         return None
     context.verify()
-    if require_render:
-        spec = context.specification.json_object()
-        if (
-            spec["protocol"] != "stage"
-            or spec["stage_key"] != "render_pdf"
-            or spec["script"]["path"] != "scripts/pipeline/stage_03_render.py"
-        ):
-            raise ValueError("native renderer launch requires the exact actual Source render stage")
+    _validate_stage_launch(
+        context.specification.json_object(),
+        require_render=require_render,
+        require_analysis=require_analysis,
+        require_validate=require_validate,
+        expected_scope=expected_scope,
+    )
     return context.directory
 
 
@@ -161,7 +249,7 @@ def validate_renderer_stage_artifact(
     original_root_label: Path | None = None,
 ) -> None:
     """Fixed record DATA checks; actual ToolAPI authority is checked separately."""
-    from infrastructure.reporting.native_format_acceptance_validation import _file
+    from infrastructure.reporting.native_format_acceptance_evidence import _file
 
     if value.get("schema_version") == "template-source-native-mermaid-production-command-v1":
         from infrastructure.reporting.native_mermaid_production_tool import (
@@ -179,9 +267,23 @@ def validate_renderer_stage_artifact(
         )
         return
     root_label = reader.root if original_root_label is None else original_root_label
+    if value.get("schema_version") == "template-source-native-web-mermaid-parser-v1":
+        from infrastructure.reporting.native_web_mermaid_source_call import validate_web_mermaid_parser_data
+
+        validate_web_mermaid_parser_data(
+            source,
+            value,
+            reader,
+            scope=scope,
+            run_id=run_id,
+            owner_pid=owner_pid,
+            original_root_label=root_label,
+        )
+        return
+    web = value.get("schema_version") == WEB_RENDERER_SCHEMA
     if (
-        set(value) != RENDERER_FIELDS
-        or value["schema_version"] != RENDERER_SCHEMA
+        set(value) != (RENDERER_FIELDS | {"web_source"} if web else RENDERER_FIELDS)
+        or value["schema_version"] not in {RENDERER_SCHEMA, WEB_RENDERER_SCHEMA}
         or value["run_id"] != run_id
         or value["scope"] != scope
         or value["owner_pid"] != owner_pid
@@ -199,6 +301,20 @@ def validate_renderer_stage_artifact(
         or not value["tool_artifacts"]
     ):
         raise ValueError("native stage renderer packet differs from the fixed actual Source writer/owner/input role")
+    if web:
+        from infrastructure.rendering._web_mermaid_source import WEB_MERMAID_WRITER_RELATIVE
+        from infrastructure.reporting.native_web_mermaid_source_call import FROZEN_SOURCE_NAME
+
+        canonical = _file(value["web_source"], reader)
+        selected = Path("projects") / scope / "output" / WEB_MERMAID_WRITER_RELATIVE
+        if (
+            value["writer"] != "html"
+            or len(value["command"]) < 2
+            or value["command"][1] != str(root_label / selected)
+            or _file(value["render_inputs"][0], reader).relative != selected.as_posix()
+            or canonical.path.name != FROZEN_SOURCE_NAME
+        ):
+            raise ValueError("native Web renderer differs from the fixed declared writer and canonical roles")
     seen: set[str] = set()
     for selected in value["source_inputs"]:
         snapshot = _file(selected, reader)
@@ -231,7 +347,7 @@ def retain_native_stage_artifact(
     tool_artifacts: Sequence[dict[str, str]],
 ) -> dict[str, str]:
     """Retain this Source renderer packet only after actual live ToolAPI checks."""
-    from infrastructure.reporting.native_format_acceptance_validation import _file
+    from infrastructure.reporting.native_format_acceptance_evidence import _file
 
     context = _CURRENT.get()
     if context is None:
@@ -245,11 +361,14 @@ def retain_native_stage_artifact(
     ):
         raise ValueError("native stage renderer packet is not the actual child-owned Source-written snapshot")
     spec, value = context.specification.json_object(), actual.json_object()
-    if (
-        spec["protocol"] != "stage"
-        or spec["stage_key"] != "render_pdf"
-        or spec["script"]["path"] != "scripts/pipeline/stage_03_render.py"
-    ):
+    standalone = (
+        value.get("schema_version") == "template-source-native-mermaid-production-command-v1"
+        and value.get("role") == "standalone"
+    )
+    if standalone:
+        if not _standalone_analysis_leaf(spec):
+            raise ValueError("standalone Mermaid retention requires the exact actual Source analysis leaf")
+    elif not _render_stage(spec):
         raise ValueError("renderer retention requires the exact actual Source render stage")
     validate_renderer_stage_artifact(
         context.source,

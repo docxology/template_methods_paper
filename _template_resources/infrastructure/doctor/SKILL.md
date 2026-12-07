@@ -61,7 +61,7 @@ Every fix flows through `infrastructure.doctor.safety.mutate(plan, state)`. That
 | Code   | Detector                            | Default fix (therapy)                              |
 | ------ | ----------------------------------- | -------------------------------------------------- |
 | DOC101 | uv on PATH                          | — (install manually)                               |
-| DOC102 | Python version >= 3.12              | — (install manually)                               |
+| DOC102 | Python version >= 3.14              | — (install manually)                               |
 | DOC103 | run.sh executable                   | `fix_make_run_sh_executable` (conservative)        |
 | DOC201 | project layout                      | —                                                  |
 | DOC202 | per-project pyproject.toml          | —                                                  |
@@ -90,10 +90,16 @@ Every fix flows through `infrastructure.doctor.safety.mutate(plan, state)`. That
 
 ```python
 from infrastructure.doctor import (
-    DoctorState, run_detectors, build_plans_for_findings,
-    mutate, undo, load_journal,
-    compute_scorecard, compute_exit_code,
-    render_report_text, render_report_json,
+    DoctorState,
+    run_detectors,
+    build_plans_for_findings,
+    mutate,
+    undo,
+    load_journal,
+    compute_scorecard,
+    compute_exit_code,
+    render_report_text,
+    render_report_json,
 )
 ```
 

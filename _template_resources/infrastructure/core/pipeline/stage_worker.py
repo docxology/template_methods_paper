@@ -2,24 +2,33 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import hashlib
 import sys
 import traceback
 from contextlib import ExitStack
-from types import ModuleType
 from pathlib import Path
+from types import ModuleType
 
-from infrastructure.core.files.secure_write import atomic_write_text_confined, read_bytes_confined
 from infrastructure.core.analysis_data_custody import capture_analysis_data, require_analysis_data
 from infrastructure.core.analysis_read_custody import observe_stage_analysis_reads
 from infrastructure.core.analysis_write_custody import observe_stage_analysis_writes
+from infrastructure.core.files.secure_write import atomic_write_text_confined, read_bytes_confined
 from infrastructure.core.implementation_custody import source_file_digest, verify_fresh_module_bytecode
-from infrastructure.core.pipeline.fingerprints import canonical_digest, source_fingerprint, source_content_fingerprint
-from infrastructure.core.pipeline.stage_launch import SCHEMA, ANALYSIS_SCHEMA
-from infrastructure.core.runtime.python_binding import admit_current_analysis_runtime
+from infrastructure.core.pipeline._stage_protocol import ANALYSIS_SCHEMA, SCHEMA
+from infrastructure.core.pipeline.fingerprints import (
+    canonical_digest,
+    source_content_fingerprint,
+    source_fingerprint_components,
+)
+from infrastructure.core.pipeline.hydration_recovery import (
+    HydrationInputObservation,
+    canonical_hydration_artifact,
+    observe_hydration_failure,
+)
 from infrastructure.core.pipeline.stage_admission import validate_stage_admission
+from infrastructure.core.runtime.python_binding import admit_current_analysis_runtime
 
 
 def main() -> int:
@@ -68,6 +77,15 @@ def main() -> int:
     data_after: dict[str, object] | None = None
     analysis_reads: dict[str, object] | None = None
     supervisory_interrupted = False
+    hydration_initial = payload.get("hydration_prerequisite")
+    hydration_artifact = (
+        canonical_hydration_artifact(repo, project, payload["argv"], payload["stage_key"])
+        if analysis and hydration_initial is not None
+        else None
+    )
+    if hydration_initial is not None and hydration_artifact is None:
+        raise ValueError("Hydration prerequisite request is outside the canonical standalone stage")
+    hydration_input: HydrationInputObservation | None = None
 
     def verify(*, before_attempt: bool = True) -> None:
         nonlocal actual_runtime
@@ -84,8 +102,27 @@ def main() -> int:
                 != payload["source_content_digest"]
             ):
                 raise ValueError("Consumed analysis source differs from its admitted content")
-        elif source_fingerprint(repo, project, definition_path=definition) != payload["source_digest"]:
-            raise ValueError("Consumed source differs from the resolved execution plan")
+        else:
+            components = source_fingerprint_components(repo, project, definition_path=definition)
+            observed_total = canonical_digest(components)
+            expected_total = payload["source_digest"]
+            if observed_total != expected_total:
+                expected_label = (
+                    expected_total
+                    if isinstance(expected_total, str)
+                    and len(expected_total) == 64
+                    and all(char in "0123456789abcdef" for char in expected_total)
+                    else "<invalid-sha256>"
+                )
+                diagnostics = {
+                    "expected_total": expected_label,
+                    "observed_total": observed_total,
+                    "components": {key: canonical_digest(components[key]) for key in ("source", "python", "tools")},
+                }
+                raise ValueError(
+                    "Consumed source differs from the resolved execution plan; fingerprint_diagnostics="
+                    + json.dumps(diagnostics, sort_keys=True, separators=(",", ":"))
+                )
         admission = payload.get("stage_admission")
         if admission is not None:
             if any(
@@ -113,6 +150,7 @@ def main() -> int:
             verify_fresh_module_bytecode(root, prefix)
 
     original: int | None = None
+    measurement_publication: dict[str, str] = {}
     diagnostic, custody = "", "verified"
     try:
         verify()
@@ -138,6 +176,10 @@ def main() -> int:
         sys.path.insert(0, str(script.parent))
         try:
             with ExitStack() as reads_stack:
+                if payload["stage_key"] == "project_tests" and not analysis:
+                    from infrastructure.core.testing.project_test_measurement import observe_measurement_publication
+
+                    measurement_publication = reads_stack.enter_context(observe_measurement_publication())
                 reads = (
                     reads_stack.enter_context(
                         observe_stage_analysis_reads(
@@ -167,6 +209,13 @@ def main() -> int:
                     else:
                         print(exc.code, file=sys.stderr)
                         original = 1
+                except FileNotFoundError as error:
+                    traceback.print_exc()
+                    original = 1
+                    if hydration_artifact is not None:
+                        hydration_input = observe_hydration_failure(
+                            project, hydration_artifact, hydration_initial, error
+                        )
                 except KeyboardInterrupt:
                     original = 130
                 except Exception:
@@ -212,6 +261,8 @@ def main() -> int:
     except KeyboardInterrupt:
         custody, diagnostic = "blocked", "Python stage supervisory verification/capture interrupted"
         supervisory_interrupted = True
+    if hydration_input is not None and not hydration_input.matches_current(project):
+        hydration_input = None
     receipt = {
         "schema": payload["schema"],
         "request_digest": expected_digest,
@@ -221,6 +272,8 @@ def main() -> int:
         "original_exit_code": original,
         "diagnostic": diagnostic,
     }
+    if payload["stage_key"] == "project_tests" and not analysis:
+        receipt["project_test_measurement_sha256"] = measurement_publication.get("sha256")
     if analysis:
         receipt.update(
             source_content_digest=payload["source_content_digest"],
@@ -233,6 +286,8 @@ def main() -> int:
             analysis_reads=analysis_reads,
             supervisory_interrupted=supervisory_interrupted,
         )
+        if custody == "verified" and hydration_input is not None:
+            receipt["hydration_input"] = hydration_input.to_dict()
     try:
         atomic_write_text_confined(
             scratch, scratch / "result.json", json.dumps(receipt, sort_keys=True) + "\n", mode=0o600
@@ -242,6 +297,7 @@ def main() -> int:
         # if repeated interruption prevents any final receipt from closing.
         custody, diagnostic, supervisory_interrupted = "blocked", "Python stage result promotion interrupted", True
         receipt.update(custody=custody, diagnostic=diagnostic)
+        receipt.pop("hydration_input", None)
         if analysis:
             receipt["supervisory_interrupted"] = True
         atomic_write_text_confined(

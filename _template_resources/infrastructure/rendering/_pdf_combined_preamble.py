@@ -7,8 +7,11 @@ import re
 from pathlib import Path
 
 from infrastructure.core.logging.utils import get_logger
-from infrastructure.rendering._pdf_combined_transmission import _inject_toc_after_begin_transmission
+from infrastructure.rendering._pdf_combined_transmission import (
+    _inject_toc_after_begin_transmission,
+)
 from infrastructure.rendering._pdf_latex_helpers import extract_preamble
+from infrastructure.rendering.latex_texttt import VERBATIM_WRAP_PREAMBLE
 from infrastructure.rendering._pdf_title_page import (
     generate_title_page_body,
     generate_title_page_preamble,
@@ -22,6 +25,7 @@ def inject_latex_preamble(
     manuscript_dir: Path,
     *,
     skip_title_page: bool = False,
+    paper_frontmatter: bool = False,
 ) -> str:
     """Extract preamble from preamble.md and config.yaml, inject before \\begin{document}."""
     preamble_file = manuscript_dir / "preamble.md"
@@ -105,6 +109,7 @@ def inject_latex_preamble(
             combined_preamble += "\n".join(title_page_preamble.split("\n")) + "\n\n"
         if preamble_content:
             combined_preamble += preamble_content + "\n\n"
+        combined_preamble += VERBATIM_WRAP_PREAMBLE + "\n\n"
         tex_content = tex_content[:begin_doc_idx] + combined_preamble + tex_content[begin_doc_idx:]
         begin_doc_idx += len(combined_preamble)
         logger.debug(f"✓ Inserted preamble ({len(combined_preamble)} chars) before \\begin{{document}}")
@@ -120,7 +125,9 @@ def inject_latex_preamble(
     if not title_page_body or begin_doc_idx <= 0:
         return tex_content
 
-    if "\\tableofcontents" in title_page_body:
+    if paper_frontmatter:
+        full_title_body = title_page_body + "\n\\clearpage"
+    elif "\\tableofcontents" in title_page_body:
         full_title_body = title_page_body
     else:
         full_title_body = title_page_body + "\n\\tableofcontents\n\\newpage"

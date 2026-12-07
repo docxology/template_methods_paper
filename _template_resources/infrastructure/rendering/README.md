@@ -140,8 +140,7 @@ from pathlib import Path
 
 manager = RenderManager()
 manager.render_combined_pdf(
-    [Path("01_abstract.md"), Path("02_intro.md"), ...],
-    manuscript_dir=Path("projects/{project_name}/manuscript/")
+    [Path("01_abstract.md"), Path("02_intro.md"), ...], manuscript_dir=Path("projects/{project_name}/manuscript/")
 )
 ```
 
@@ -246,6 +245,29 @@ fallback environment.
 
 ### Web link post-processing
 
+WebRenderer font-bearing pages share one local `assets/source-web-fonts.js`
+per output directory instead of repeating twelve font bodies in every HTML
+file. The exact Source font bytes, full OFL notice, constructor hashes, and
+loading observations are preserved. The shared asset packs the twelve whole
+bodies into one deterministic native LZMA-Alone stream, retaining its unknown-size
+header and end marker rather than rewriting it into a nonportable known-size
+stream. A Source-pinned local adaptation of LZMA-JS and its full MIT notice travel
+beside the full font OFL notice; loading needs no font fetch or worker. The loader
+bounds compressed input, decoded output and dictionary before decoding. The
+synchronous decoder requires the separately declared exact finite output budget,
+checks the complete input and unsigned final range state, and refuses truncated,
+over-budget or trailing data. Every reconstructed face still passes its original
+length and SHA-256 before construction. Independent
+native controls use the current raw inline font API. Compression caches
+only an immutable byte result after every call freshly reads and hashes the
+physical font bodies; it never substitutes a cache for Source selection.
+Export the complete `output/web/` tree,
+including assets, for plain-file and HTTP reading; copying an HTML file alone
+omits its fonts. Canonical output copying retains this directory tree. The
+inline font API for independent native controls and slide typography are
+unchanged. This reduces repeated bytes without relaxing publication budgets
+or establishing full native-format acceptance.
+
 The HTML renderer performs a final, source-aware anchor pass after Pandoc and
 the accessibility/figure post-processors have run. Renderer-owned pages and
 fragments remain local to `output/web`; links from manuscript sections to
@@ -259,11 +281,38 @@ escapes, and links into private `projects/`, `fonds/`, `rules/`, or `tools/`
 trees fail closed. Combined public-checkout renders also scan renderer-owned
 pages for remaining local anchors that leave the deployed web directory.
 
+After the combined edition is produced, a separate fragment pass inventories
+actual document-tree IDs and named anchors in that index and the section pages
+selected by its source roster. A pure `#fragment` that already has a local
+browser destination stays local, including named anchors and the implicit
+case-insensitive `#top` destination. Literal fragment spelling is tried before
+percent-decoding for both local preservation and cross-page lookup (including
+colon-bearing and Unicode IDs).
+Otherwise, one unambiguous section definition becomes a relative
+`section.html#fragment` link; a definition present only in the combined index
+becomes `index.html#fragment`. Duplicate section definitions are not resolved
+by blindly choosing the index or a decoded alternative, and missing or unbound
+targets remain unchanged and observable. Unrelated stale HTML files are not
+definition candidates. Template descendants are inert: their IDs and named
+anchors cannot become destinations, and their hrefs are not rewritten.
+Nested templates and HTML's ignored self-closing flag on `<template/>` retain
+that boundary; the outer template element itself can still be a destination.
+This pass also runs for isolated/private renders, without enabling public
+repository rewriting. It preserves authored fragment spelling, quotes document
+names, and leaves IDs, prose, external URLs, non-fragment links, images, script
+literals, and comments untouched. Regression coverage in
+`tests/infra_tests/rendering/test_web_fragments.py` compares real Pandoc section
+and combined DOM hrefs with explicit destination contracts, including inert
+template contents, rather than copying the resolver's lookup algorithm.
+Actual browser `:target`, named-anchor selection, and top scrolling remain
+separate surface checks on those produced pages; the renderer suite does not
+launch or manage a Chrome/CDP process.
+
 Renders from isolated or private paths skip the public-repository rewrite, so
 private source paths are never projected into the public repository URL. The
 source-aware behavior is covered by
-`tests/infra_tests/rendering/test_web_renderer.py` and exercised by the real
-Pandoc render path.
+`tests/infra_tests/rendering/test_web_repository_links.py` and
+exercised by the real Pandoc render path.
 
 ### Add Bibliography and Citations
 
@@ -311,7 +360,7 @@ Reference in text: Figure \ref{fig:your_figure}
 
 For accessible publication figures, generate
 `output/figures/figure_registry.json` with an exact `label`, `filename` (or
-`path`), and a non-empty top-level `alt` or `metadata.alt_text`. HTML uses that
+`path`), and a non-empty top-level `alt_text` or `metadata.alt_text`. HTML uses that
 source-owned description only when the rendered label and path agree; it does
 not manufacture image alternatives from visible captions. A present registry
 record with blank alt text or a label/path mismatch blocks rendering. A
@@ -327,7 +376,7 @@ roots. The system handles:
   `output/figures/`, `../figures/`, and `./figures/`) when the alias payload
   remains inside the configured figure root
 - Unicode characters in filenames
-- Missing-figure discovery warnings in the legacy/archive path
+- Discovery warnings for an absent or empty figures directory
 
 Escaping or unrecognized traversal is never normalized. In the accessible
 profile, a resource-preflight or writer failure invalidates the transactional
@@ -357,17 +406,19 @@ uv run python -m infrastructure.rendering.cli slides presentation.md --format re
 
 ### Opt in to accessible presentation composition
 
-The default `archive` profile preserves the historical Beamer and Reveal.js
-output. Projects that need a projection-scale, accessibility-enhanced slide
+The default `archive` profile retains complete manuscript content and its
+Beamer-required, Reveal-optional publication behavior. Projects that need an
+accessibility-enhanced slide
 surface must install the rendering capability before opting in. From a source
 checkout, use `uv sync --group rendering`; for an installed distribution, use
 `python -m pip install 'research-project-template[rendering]'` (or install a
 local wheel with its `[rendering]` extra). Accessible Beamer validation fails
 loudly with `slides.capability.pdf-geometry-required` when `pdfplumber` is not
 available, because an uninspected PDF cannot satisfy the safe-area contract.
-The default `archive` profile does not require `pdfplumber` and retains its
-historical post-compile behavior. The full capability table is in
-[`../../docs/development/optional-dependencies.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/development/optional-dependencies.md).
+Unannotated `archive` figures do not require `pdfplumber`. Archive Beamer
+figures selecting measured panels require that capability for the same actual
+embedded-label check, with a 16 pt minimum. The full capability table is in
+[Template `docs/development/optional-dependencies.md`](https://github.com/docxology/template/blob/main/docs/development/optional-dependencies.md).
 
 After installing that capability, opt in through the source-owned
 `manuscript/config.yaml`:
@@ -491,12 +542,37 @@ below them will compose or render successfully.
 
 ### Source-bound presentation panels
 
-An accessible deck can use complete presentation panels while the canonical
-manuscript retains its original figure. Annotate a single-image, top-level
+Accessible decks and archive Beamer can use complete presentation panels
+while the canonical manuscript and archive Reveal retain the original figure. Annotate a single-image, top-level
 Markdown figure with `data-slide-manifest="../figures/example.slides.json"`.
-Archive mode ignores this selector. Accessible mode expands the manifest's
-panels in reading order, assigns unique derivative figure labels, and keeps
-full captions in the canonical reader. Each panel has its own concise `alt`.
+Accessible mode expands the manifest's panels in reading order, assigns unique
+figure labels, and keeps full captions in the canonical reader. Archive Beamer
+keeps one conceptual Figure label and number for all ordered panels, then
+presents the full authored caption once on separate continuation frames. Plain
+caption paragraphs paginate only between whole inline nodes at whitespace;
+no caption text is excerpted. Each panel has its own concise `alt`.
+
+Image-free Markdown chapters keep their single Pandoc conversion. The archive
+Figure preparation pass uses a conservative `![` candidate check; inline-code
+and raw examples may cause an extra parse but never become projected images.
+
+Proper archive Figures use isolated image frames measured against the actual
+wrapped title's space, with shrink-only aspect-preserving bounds. Explicit
+small authored image sizes and naturally tiny images remain small. Unknown
+mixed image/prose blocks keep the conservative historical bounds. During a
+strict refresh, stable figure IDs bind visible captions and local references
+to the actual combined manuscript AUX, including any leading bookend figures;
+standalone rendering keeps local numbering even when an old AUX remains. A
+PDF-disabled project never gains current numbering authority from that file.
+
+Article and archive table headers add optional character breaks to simple ASCII
+header tokens while retaining text/code fonts, all body cells, and column
+widths. The combined PDF factory carries explicit projection metadata so its
+JSON pre-Crossref parser applies that same header pass. Complex nested/spanned
+header content remains unchanged. Archive table
+pagination precedes the header pass so complete repeated headers and all body
+rows remain present. HTML inline-code headers retain complete tokens in the
+existing scrollable table region and inherit the header contrast.
 
 ```json
 {
@@ -535,7 +611,8 @@ serving or distributing the presentation.
 
 After Beamer compilation, the renderer measures every matching raster's actual
 embedded dimensions in PDF points and requires the declared smallest label to
-meet `figure_label_font_pt` (at least 16 pt). Equal-sized panel rasters are
+meet `figure_label_font_pt` (at least 16 pt) for accessible decks, or 16 pt for
+archive Beamer. Equal-sized panel rasters are
 checked using the smallest declared label, conservatively, and missing panel
 occurrences fail. `slides.density.figure-label-scale` removes the invalid PDF;
 the paired rendering boundary removes both public derivatives. The Reveal
@@ -637,6 +714,24 @@ bounds child timeouts, and rejects the documented active-content and inclusion
 primitives. This process profile is separate from the accessible composer's
 AST, TeX, and raster preflights; callers handling external material should use
 both boundaries rather than treating either one as a complete content sandbox.
+
+The Stage 3 orchestrator accepts `untrusted` for scriptless HTML from
+prepared top-level Markdown. Use `--skip-manuscript-hydration` and an existing
+temporary root that contains the project's `output/` directory. The project
+slot and temporary root must have real directory components. The reader
+admits bounded, unlinked Markdown, `config.yaml`, and optional local BibTeX
+files through the selected manuscript directory. It validates the parsed
+document and each generated page before replacing HTML. Basic formatting,
+mathematics, citations, and safe links are supported. This profile refuses
+raw markup, images, authored attribute values, and document metadata beyond
+title, subtitle, author, date, and language. It emits HTML previews without
+running hydration or writing native publication evidence. Direct untrusted
+web rendering uses the configured manuscript directory for a single file
+and the explicit manuscript directory for a combined render.
+
+Untrusted PDF and TeX require an operating-system filesystem sandbox. The
+direct renderers refuse that profile before reading a document or changing
+outputs. Use the trusted profile for documents and compiler inputs you control.
 
 When a figure registry record includes `long_description`, rendered HTML places
 one labelled disclosure after the caption and associates it with the image via
@@ -743,14 +838,13 @@ graph TD
 |--------|---------|----------------------|-------------|
 | **core.py** | Main rendering orchestration | `RenderManager` - Unified API for all formats | All other modules |
 | **pdf_renderer.py** | PDF document generation | `PDFRenderer.render_combined_pdf()` - LaTeX compilation | latex_utils, manuscript_discovery |
-| **slides_renderer.py** | Presentation slides | `SlidesRenderer` - Beamer and Reveal.js support; archive mode chooses an adaptive `--slide-level` in the 2–4 range and applies `_beamer_allowframebreaks.lua`, while accessible mode consumes the semantic Pandoc AST from `_slides_accessibility.py` | latex_utils, Pandoc, semantic slide composer |
-| **_slides_accessibility.py** | Accessible presentation composition facade | Public policy, frame, and diagnostic exports plus semantic frame composition | `_slides_accessibility_*`, shared HTML accessibility postprocessor |
+| **slides_renderer.py** | Presentation slides | `SlidesRenderer` - Beamer and Reveal.js support; archive mode chooses an adaptive `--slide-level` in the 2–4 range and applies `_beamer_allowframebreaks.lua`, while accessible mode consumes the semantic Pandoc AST from `_slides_accessibility_composition.py` | latex_utils, Pandoc, semantic slide composer |
 | **_slides_accessibility_composition.py** | Semantic composition boundary | Validates the complete document, applies writer-specific formal-content fallbacks, and constructs projection frames without mutating canonical source | Pandoc JSON AST, contracts, figures, tables, text geometry |
 | **_slides_accessibility_contracts.py** | Projection policy and diagnostics | Owns the opt-in 16:9 typography, density, table, and figure contracts plus stable fail-closed diagnostic construction | Rendering configuration, Pandoc node helpers |
 | **_slides_accessibility_figures.py** | Figure-led frame composition | Prices figure allocation, validates writer-visible targets, and reads bounded intrinsic raster geometry only through the confined image boundary | `_slides_accessibility_image_io.py`, Pandoc JSON AST |
 | **_slides_accessibility_image_io.py** | Confined local-raster inspection | Resolves local targets inside declared roots, rejects symlink and path escapes, opens with no-follow semantics, and bounds byte/pixel metadata reads | Pillow, filesystem descriptors, accessibility contracts |
 | **_slides_presentation_variants.py** | Source-bound presentation panels | Expands bounded local panel manifests and verifies actual embedded label scale | Confined image I/O, producer hashes, pdfplumber |
-| **_slides_accessibility_limits.py** | Pandoc resource limits | Enforces the 16 MiB JSON, 100,000-node, and 128-level AST ceilings before recursive composition | Pandoc JSON AST, rendering errors |
+| **_slides_accessibility_limits.py** | Pandoc resource limits | Enforces the 16 MiB JSON and 128-level AST ceilings plus a 100,000-node accessible-composition ceiling; the archive route uses its own finite 250,000-node ceiling for book-scale chapters | Pandoc JSON AST, rendering errors |
 | **_slides_accessibility_raw_tex.py** | Raw-TeX admission | Preserves the formal-statement subset while rejecting unsupported geometry and TeX lexical translations before writer fallback | Pandoc JSON AST, accessibility contracts |
 | **_slides_accessibility_text_geometry.py** | Shared projected-text geometry | Citeproc-resolved visible text, physical-token widths, hard-break/container lines, and conservative math geometry | Pandoc JSON AST, `_slides_accessibility_contracts.py` |
 | **_slides_accessibility_tables.py** | Accessible table composition | Joint column/span minima, supported rich-cell geometry, bounded whole-row excerpts, and stable fail-closed diagnostics | `_slides_accessibility_text_geometry.py`, Pandoc JSON AST |
@@ -777,11 +871,7 @@ from infrastructure.rendering import RenderManager, RenderingConfig
 from pathlib import Path
 
 # Configure rendering with custom settings
-config = RenderingConfig(
-    latex_compiler="xelatex",
-    max_compilation_passes=4,
-    validate_packages=True
-)
+config = RenderingConfig(latex_compiler="xelatex", max_compilation_passes=4, validate_packages=True)
 
 manager = RenderManager(config)
 
@@ -815,16 +905,10 @@ for format_name, output_path in outputs.items():
 
 ```python
 # Generate PDF slides for conferences
-pdf_slides = manager.render_slides(
-    Path("projects/{project_name}/manuscript/presentation.md"),
-    format="beamer"
-)
+pdf_slides = manager.render_slides(Path("projects/{project_name}/manuscript/presentation.md"), format="beamer")
 
 # Generate interactive HTML slides for web
-html_slides = manager.render_slides(
-    Path("projects/{project_name}/manuscript/presentation.md"),
-    format="revealjs"
-)
+html_slides = manager.render_slides(Path("projects/{project_name}/manuscript/presentation.md"), format="revealjs")
 ```
 
 ### Custom LaTeX Compilation
@@ -834,10 +918,7 @@ from infrastructure.rendering.latex_utils import compile_latex
 
 # Manual LaTeX compilation with custom settings
 success, pdf_path = compile_latex(
-    tex_file=Path("output/latex/manuscript.tex"),
-    output_dir=Path("output/pdf"),
-    compiler="xelatex",
-    max_passes=3
+    tex_file=Path("output/latex/manuscript.tex"), output_dir=Path("output/pdf"), compiler="xelatex", max_passes=3
 )
 
 if success:
@@ -896,9 +977,9 @@ print(f"Found {len(manuscript_files)} manuscript files")
 figure_report = verify_figures_exist(Path("."), Path("manuscript"))
 
 print(f"Figures verified: {figure_report['total_verified']}/{figure_report['total_referenced']}")
-if figure_report['missing_figures']:
+if figure_report["missing_figures"]:
     print("Missing figures:")
-    for missing in figure_report['missing_figures']:
+    for missing in figure_report["missing_figures"]:
         print(f"  - {missing}")
 ```
 
@@ -916,7 +997,7 @@ config = RenderingConfig(
     pandoc_path=os.getenv("PANDOC_PATH", "pandoc"),
     output_dir=Path(os.getenv("RENDER_OUTPUT_DIR", "output")),
     max_compilation_passes=int(os.getenv("MAX_LATEX_PASSES", "4")),
-    validate_packages=os.getenv("VALIDATE_PACKAGES", "true").lower() == "true"
+    validate_packages=os.getenv("VALIDATE_PACKAGES", "true").lower() == "true",
 )
 
 # Use configuration with manager
@@ -1086,10 +1167,7 @@ uv run pytest tests/infra_tests/rendering/test_latex_package_validator.py -v
 uv run pytest tests/infra_tests/rendering/test_pdf_renderer_fixes.py -v
 
 # Integration tests
-uv run pytest tests/integration/test_rendering_pipeline.py -v
-
-# Performance benchmarking
-uv run pytest tests/infra_tests/rendering/test_performance.py -v
+uv run pytest tests/integration/test_figure_equation_citation.py -v
 
 # Coverage analysis
 uv run pytest tests/infra_tests/rendering/ --cov=infrastructure.rendering --cov-report=html
@@ -1392,3 +1470,54 @@ uv run pytest tests/infra_tests/rendering/test_pdf_renderer_fixes.py -v
 # Run with coverage
 uv run pytest tests/infra_tests/rendering/ --cov=infrastructure.rendering
 ```
+
+## Ordered paper frontmatter
+
+A paper may declare `paper.frontmatter: ["00a_plate.md", "00b_plate.md"]`.
+The renderer resolves one typed layout for combined outputs: cover, one physical
+page for each declared source, one contents page, then the ordinary body. The
+complete input inventory still feeds individual derivatives. Direct
+`RenderManager.render_combined_pdf` and `render_combined_web` calls use the same
+resolver; HTML-only and shared composition do not depend on a prior PDF.
+
+Each declared source contains one level-one heading and one complete captioned,
+labeled Markdown figure. Sources must be unique, regular, confined `.md` files
+in the supplied inventory. Metadata files, traversal, physical aliases, missing
+sources/images, reserved layout identifiers, book titles, and enabled or stale
+transmission bookends refuse admission. Existing configurations without the
+field retain their supported behavior.
+
+The PDF writer keeps one Pandoc/filter pass. Each frontmatter heading, image and
+full caption is boxed at the existing font sizes and measured against the page;
+figures cannot float out, images preserve aspect ratio, and overflow fails the
+compiler gate. `rendering.front_matter_figure_height_fraction` applies to every
+frontmatter image. HTML retains the whole-pass figure numbering, concise registry
+alternatives and long descriptions, copies the configured cover with its alt,
+and moves the actual unique TOC element by its structural identity. Export the
+complete web directory so shared font assets remain available.
+HTML template contents are inert: nested descendants cannot supply or duplicate
+live structural IDs. The outer template element and its authored bytes remain
+intact, including HTML's ignored self-closing flag on `<template/>`. Duplicate
+live IDs and invalid or unclosed structural containers still fail admission.
+
+Opt-in receipts identify `web-renderer-paper-frontmatter-v1` or
+`shared-paper-frontmatter-markdown-v1`. Existing algorithm names retain their
+previous bytes. Both reporting reconstruction consumers rebuild the selected
+algorithm rather than accepting a new name for legacy composition. These are
+composition and engineering guarantees; they do not establish scientific,
+publication, tagged-PDF or accessibility conformance acceptance.
+
+Stage 3 prepares enabled native transmission assets before project hydration can seal their visualization evidence. It preserves explicit paper-frontmatter admission and repeats the bookend write after hydration restores the manuscript tree. Skipping hydration retains the existing final bookend path.
+
+
+The current exact Mermaid CLI12.2 profile is owned by [`_mermaid_v122.py`](_mermaid_v122.py)
+and its separate single/ordered SDK assets. It preserves the curated licensed
+font constructor before layout, used-face embedding, explicit default theme,
+1400×900 native viewport and scale one, with upstream font embedding disabled.
+Historical11.16 and12.0 profiles remain exact separate adapters. The standalone
+caller preserves custom rectangles/backgrounds through a distinct literal
+request; those values cannot borrow native fixed-profile admission. Ordinary
+current-profile caches bind the actual Source lock, Node body and consumed
+adapter/request/font inputs; genuine native owners always execute their call.
+Run `npm run test:katex-trust` for the output-only inherited-trust regression.
+Component rendering and dependency audits do not grant native or release acceptance.

@@ -16,17 +16,21 @@ from pathlib import Path
 from typing import Any
 from collections.abc import Callable
 
-from infrastructure.project.public_acceptance_evidence import read_json, write_json
+from infrastructure.project.public_acceptance_evidence import MissingAuxiliaryProvider, read_json, write_json
 from infrastructure.reporting.native_format_acceptance_checks import NativeToolUnavailable
 from infrastructure.reporting.native_format_acceptance_contracts import NativeDeadlineExpired, NativeDeadlineUnavailable
 
 
-class MissingAuxiliaryProvider(RuntimeError):
-    """A real check cannot run without its explicitly declared provider."""
-
-
 def execute(
-    root: Path, gate: str, budget: int, *, directory: Path | None = None, inputs: dict[str, Any] | None = None
+    root: Path,
+    gate: str,
+    budget: int,
+    *,
+    directory: Path | None = None,
+    inputs: dict[str, Any] | None = None,
+    operation_deadline: float | None = None,
+    literature_group: dict[str, str] | None = None,
+    literature_origin: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Invoke actual owned implementations; never substitute fixture success."""
     if gate == "root:roster":
@@ -91,34 +95,50 @@ def execute(
             raise MissingAuxiliaryProvider("macOS process acceptance requires an actual Darwin host")
         # Verify ordinary exit transport and a real OS timeout, rather than
         # deriving platform acceptance from uname or a structural marker.
-        child = subprocess.run([sys.executable, "-I", "-c", "raise SystemExit(19)"], check=False, timeout=5)
+        child = subprocess.run([sys.executable, "-I", "-B", "-c", "raise SystemExit(19)"], check=False, timeout=5)
         if child.returncode != 19:
             raise ValueError("actual process exit transport changed")
         try:
-            subprocess.run([sys.executable, "-I", "-c", "import time; time.sleep(30)"], check=False, timeout=0.2)
+            subprocess.run([sys.executable, "-I", "-B", "-c", "import time; time.sleep(30)"], check=False, timeout=0.2)
         except subprocess.TimeoutExpired:
             result = {"platform": "macos", "assertions": {"exit_transport": True, "real_timeout": True}}
             if directory is not None:
                 import psutil
                 from infrastructure.project.public_acceptance_auxiliary import supervise
+                from infrastructure.project.public_acceptance_auxiliary_supervision import complete_auxiliary_cleanup
 
                 command = [
                     sys.executable,
                     "-I",
+                    "-B",
                     "-c",
                     "import subprocess,sys,time; "
-                    "p=subprocess.Popen([sys.executable,'-I','-c','import time; time.sleep(30)']); "
+                    "p=subprocess.Popen([sys.executable,'-I','-B','-c','import time; time.sleep(30)']); "
                     "print(p.pid,flush=True); time.sleep(30)",
                 ]
-                process = supervise(command, root, directory / "descendant", time.monotonic() + 0.5)
+                # This intentional timeout must first admit Source and ARM the
+                # independent guardian. It remains inside the enclosing gate's
+                # original clock; a startup refusal proves no descendant cleanup.
+                descendant_deadline = time.monotonic() + min(10, budget)
+                if operation_deadline is not None:
+                    descendant_deadline = min(descendant_deadline, operation_deadline)
+                process = supervise(
+                    command,
+                    root,
+                    directory / "descendant",
+                    descendant_deadline,
+                    execution_timeout_seconds=1.0,
+                )
+                if type(process.get("pid")) is not int or type(process.get("exit_code")) is not int:
+                    raise ValueError("macOS descendant control did not launch and observe an actual child")
                 pid = int((root / process["streams"]["stdout"]["path"]).read_text().strip())
                 try:
                     descendant = psutil.Process(pid)
                     alive = descendant.is_running() and descendant.status() != psutil.STATUS_ZOMBIE
                 except psutil.NoSuchProcess:
                     alive = False
-                if not process["timed_out"] or alive:
-                    raise ValueError("actual timed-out process group left a running descendant")
+                if not process["timed_out"] or alive or not complete_auxiliary_cleanup(process):
+                    raise ValueError("actual descendant timeout/cleanup did not complete verified observation")
                 result["assertions"]["descendant_cleanup"] = True
                 result["descendant_process"] = process
             return result
@@ -164,11 +184,22 @@ def execute(
 
         if directory is None:
             raise ValueError("actual portable pipeline requires a confined evidence directory")
-        return run_pipeline(root, gate.removesuffix(":pipeline"), directory, budget)
+        return run_pipeline(
+            root, gate.removesuffix(":pipeline"), directory, budget, operation_deadline=operation_deadline
+        )
     if directory is not None:
         from infrastructure.project.public_acceptance_auxiliary_native import native_execution
 
-        native = native_execution(root, gate, budget, directory, inputs or {})
+        native = native_execution(
+            root,
+            gate,
+            budget,
+            directory,
+            inputs or {},
+            operation_deadline=operation_deadline,
+            literature_group=literature_group,
+            literature_origin=literature_origin,
+        )
         if native is not None:
             return native
     scope, kind = gate.rsplit(":", 1)
@@ -226,7 +257,7 @@ def negative_control(root: Path, gate: str) -> int:
         )
         return 23 if child.returncode != 0 else 0
     if gate == "root:macos:process":
-        child = subprocess.run([sys.executable, "-I", "-c", "raise SystemExit(23)"], timeout=5, check=False)
+        child = subprocess.run([sys.executable, "-I", "-B", "-c", "raise SystemExit(23)"], timeout=5, check=False)
         return child.returncode
     scope = gate.split(":", 1)[0]
     from infrastructure.project.public_acceptance_auxiliary_native import project_module
@@ -379,6 +410,8 @@ def run_specification(root: Path, spec: dict[str, Any]) -> int:
         "implementation": platform.python_implementation(),
         "pycache_prefix": sys.pycache_prefix,
     }
+    from infrastructure.project.public_acceptance_auxiliary_pipeline import AuxiliaryPipelineFailure
+
     try:
         if spec.get("negative"):
             code = negative_control(root, spec["gate"])
@@ -391,10 +424,16 @@ def run_specification(root: Path, spec: dict[str, Any]) -> int:
                     spec["budget"],
                     directory=(root / spec["raw_path"]).parent,
                     inputs=spec.get("producer_inputs", {}),
+                    operation_deadline=spec.get("operation_deadline"),
+                    literature_group=spec.get("literature_group"),
+                    literature_origin=spec.get("literature_origin"),
                 ),
                 status="pass",
             )
             code = 0
+    except AuxiliaryPipelineFailure as error:
+        result.update(error.worker_observation)
+        code = error.code
     except MissingAuxiliaryProvider as error:
         result.update(status="blocked", diagnostic=str(error))
         code = 75
@@ -475,7 +514,7 @@ def publication_native(root: Path, scope: str, capability: str, directory: Path)
             decisions = [redaction.RedactionDecision(**item) for item in fixture["redactions"]]
             output = copied / "output/auxiliary-redaction"
             module.write_dev_variant_pdfs(segments, decisions, output, include_steganography=False, include_kmyth=False)
-            check = module.verify_dev_variant_outputs(output, render_smoke=True)
+            check = module.verify_dev_variant_outputs(output, render_smoke=True, require_steganography=False)
             if check.get("valid") is not True:
                 raise ValueError("actual redaction proof matrix failed: " + str(check))
             pdfs = sorted(output.glob("*.pdf"))

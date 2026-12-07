@@ -21,9 +21,14 @@ directory contains markdown (see
 """
 
 import re
+import hashlib
+import json
+from collections.abc import Callable, Collection
 import shutil
 from pathlib import Path
 
+from infrastructure.core.files.portability import PUBLICATION_TEXT_SUFFIXES, sanitize_machine_local_text
+from infrastructure.core.files.secure_write import atomic_write_bytes_confined, read_bytes_confined, unlink_confined
 from infrastructure.core.logging.utils import get_logger
 from infrastructure.core.project_paths import resolve_source_manuscript_dir
 
@@ -43,6 +48,35 @@ EXCLUDED_DOC_FILENAMES: frozenset[str] = frozenset({"AGENTS.md", "MANUSCRIPT_STA
 # MANUSCRIPT_STATUS.md (2026-08-30 convention): every manuscript directory
 # carries a status ledger; it is repository documentation, never a
 # rendered section.
+
+# Destination copies live in ``output/manuscript/``, one level below the project
+# root, so a source-relative ``../output/<path>`` — correct from ``manuscript/`` —
+# names ``output/output/<path>`` there.  The same asset from the destination is
+# ``../<path>``.  Only link/image targets and quoted HTML
+# ``src``/``href``/``data-slide-manifest`` attributes are rebased: source files
+# keep their own relative form, and prose or code spans that document the source
+# path are left verbatim.
+_MARKDOWN_OUTPUT_TARGET_RE = re.compile(r"(?P<open>\]\()\.\./output/(?P<rest>[^)\s]+)")
+_HTML_OUTPUT_ATTR_RE = re.compile(r"(?P<open>\b(?:src|href|data-slide-manifest)=\")\.\./output/(?P<rest>[^\"]+)")
+
+
+def _rebase_output_links_for_destination(text: str) -> str:
+    """Re-express ``../output/<path>`` targets for the ``output/manuscript/`` copy.
+
+    The source manuscript and the destination copy sit at different depths, so a
+    path that is correct in the source is not correct in the copy.  Exactly the
+    project-``output/`` prefix is rebased; every other relative form — including
+    paths that already resolve inside the destination directory — is unchanged.
+
+    Args:
+        text: Resolved markdown text on its way to ``output/manuscript/``.
+
+    Returns:
+        The text with link/image targets and quoted HTML attributes that begin
+        ``../output/`` rewritten to begin ``../``.
+    """
+    text = _MARKDOWN_OUTPUT_TARGET_RE.sub(lambda match: f"{match.group('open')}../{match.group('rest')}", text)
+    return _HTML_OUTPUT_ATTR_RE.sub(lambda match: f"{match.group('open')}../{match.group('rest')}", text)
 
 
 def substitute_manuscript_text(
@@ -87,7 +121,10 @@ def write_resolved_manuscript_tree(
     (``config.yaml``, ``*.bib``) are copied verbatim.
 
     Unresolved tokens are logged as warnings and preserved literally in the
-    output so they remain visible if the rendered PDF is inspected.
+    output so they remain visible if the rendered PDF is inspected.  Relative
+    targets that point into the project's ``output/`` tree (for example
+    ``../output/figures/plot.png``) are re-expressed for the copy's location
+    (``../figures/plot.png``); the source files keep their own form.
 
     The PDF-rendering pipeline prefers ``output/manuscript/`` when it contains
     markdown (see :func:`infrastructure.rendering.pipeline.resolve_manuscript_dir`).
@@ -122,6 +159,7 @@ def write_resolved_manuscript_tree(
             continue
         text = md_file.read_text(encoding="utf-8")
         resolved, unresolved = substitute_manuscript_text(text, variables)
+        resolved = _rebase_output_links_for_destination(resolved)
         if unresolved:
             logger.warning(
                 "Unresolved {{TOKEN}} in %s: %s",
@@ -156,3 +194,237 @@ def write_resolved_manuscript_tree(
         logger.warning("Transmission bookend generation skipped: %s", exc)
 
     return out_dir
+
+
+_HYDRATION_MANIFEST = "hydration_manifest.json"
+_HYDRATION_SCHEMA = "template-hydrated-manuscript/v1"
+_HYDRATION_FILE_BYTES = 8 * 1024 * 1024
+_HYDRATION_TOTAL_BYTES = 64 * 1024 * 1024
+_HYDRATION_MANIFEST_BYTES = 512 * 1024
+
+
+def _hydration_member(name: str) -> bool:
+    """Source code owns numbered sections and these finite rendering auxiliaries."""
+    return (
+        name in {"config.yaml", "preamble.md", "references.bib"}
+        or re.fullmatch(r"[0-9]{2}[a-z]?_.+\.md", name) is not None
+    )
+
+
+def validate_project_selection(project_root: Path, supplied: str) -> Path:
+    """Admit only the executing project, never a second project or path traversal."""
+    root = project_root.absolute()
+    if root.is_symlink() or root.resolve(strict=True) != root:
+        raise ValueError("project selection requires its actual regular project root")
+    allowed = {root.name, f"{root.parent.name}/{root.name}"}
+    if supplied not in allowed:
+        raise ValueError(f"this project-local entrypoint only supports {sorted(allowed)!r}; received {supplied!r}")
+    return root
+
+
+def validate_hydration_paths(project_root: Path) -> None:
+    """Refuse linked input/output directories before project variable computation."""
+    root = validate_project_selection(project_root, project_root.name)
+    source = root / "manuscript"
+    if not source.is_dir() or source.is_symlink():
+        raise ValueError("hydration requires a regular source manuscript directory")
+    entries = list(source.iterdir())
+    if len(entries) > 512 or any(path.is_symlink() for path in entries):
+        raise ValueError("hydration refuses linked or unbounded manuscript source entries")
+    for directory in (root / "output", root / "output" / "manuscript"):
+        if directory.is_symlink() or directory.exists() and not directory.is_dir():
+            raise ValueError("hydration refuses linked or non-directory output paths")
+
+
+def _hydration_source_bytes(root: Path) -> dict[str, bytes]:
+    """Read the same bounded, Source-admitted members for planning and writing."""
+    entries = sorted((root / "manuscript").iterdir())
+    if len(entries) > 512:
+        raise ValueError("hydration source exceeds its file-count budget")
+    originals: dict[str, bytes] = {}
+    total = 0
+    for path in entries:
+        if path.is_symlink():
+            raise ValueError("hydration refuses linked manuscript source entries")
+        if not path.is_file() or path.name in EXCLUDED_DOC_FILENAMES or not _hydration_member(path.name):
+            continue
+        content = read_bytes_confined(root, path, max_bytes=_HYDRATION_FILE_BYTES)
+        total += len(content)
+        if total > _HYDRATION_TOTAL_BYTES:
+            raise ValueError("hydration exceeds its aggregate byte budget")
+        originals[path.name] = content
+    return originals
+
+
+def _stale_hydration_members(
+    root: Path,
+    source: Path,
+    destination: Path,
+    current: Collection[str],
+) -> list[tuple[Path, str]]:
+    """Inspect prior ownership without granting authority beyond Source rules."""
+    previous: dict[str, str] = {}
+    manifest_path = destination / _HYDRATION_MANIFEST
+    stale: list[tuple[Path, str]] = []
+    if destination.exists():
+        observed = sorted(destination.iterdir())
+        if len(observed) > 1024:
+            raise ValueError("hydration destination exceeds its file-count budget")
+        if any(path.is_symlink() for path in observed):
+            raise ValueError("hydration refuses linked destination entries")
+        if manifest_path.exists():
+            manifest = json.loads(read_bytes_confined(root, manifest_path, max_bytes=_HYDRATION_MANIFEST_BYTES))
+            if (
+                not isinstance(manifest, dict)
+                or set(manifest) != {"schema_version", "files"}
+                or manifest["schema_version"] != _HYDRATION_SCHEMA
+                or not isinstance(manifest["files"], dict)
+                or len(manifest["files"]) > 512
+            ):
+                raise ValueError("hydration ownership manifest is invalid")
+            for name, digest in manifest["files"].items():
+                if (
+                    not isinstance(name, str)
+                    or Path(name).name != name
+                    or not _hydration_member(name)
+                    or not isinstance(digest, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                ):
+                    raise ValueError("hydration ownership manifest contains an invalid file binding")
+                previous[name] = digest
+        for path in observed:
+            if path.name in current or path.name == _HYDRATION_MANIFEST:
+                if not path.is_file():
+                    raise ValueError("hydration target must be a regular file")
+                continue
+            if path.is_file() and path.suffix.lower() == ".md" and path.stem[:1].isdigit():
+                from infrastructure.transmission.transmission_bookends import (
+                    is_transmission_bookend,
+                    transmission_bookends_enabled,
+                )
+
+                # Enabled reserved bookends stay renderer-owned even if a
+                # prior manifest claims them; a receipt cannot transfer ownership.
+                if is_transmission_bookend(path) and transmission_bookends_enabled(source / "config.yaml"):
+                    continue
+                if path.name not in previous:
+                    raise ValueError(
+                        f"unowned rendered manuscript section {path.name!r}; move it outside "
+                        "output/manuscript or restore its matching source section before retrying hydration"
+                    )
+            if path.name in previous:
+                content = read_bytes_confined(root, path, max_bytes=_HYDRATION_FILE_BYTES)
+                if hashlib.sha256(content).hexdigest() != previous[path.name]:
+                    raise ValueError("stale generated manuscript was edited; refusing removal")
+                stale.append((path, previous[path.name]))
+    return stale
+
+
+def _verify_hydration_sources(root: Path, source: Path, originals: dict[str, bytes]) -> None:
+    """Repeat fresh no-follow Source reads before returning a plan or writing."""
+    for name, content in originals.items():
+        if read_bytes_confined(root, source / name, max_bytes=_HYDRATION_FILE_BYTES) != content:
+            raise ValueError("manuscript source changed during hydration")
+
+
+def stale_hydration_paths(project_root: Path) -> tuple[Path, ...]:
+    """Return sorted, existing prior-owned members absent from admitted Source.
+
+    This read-only prospective membership uses the writer's path, bounded
+    manifest, Source filename and unchanged-byte/no-follow checks. Edited stale
+    files, invalid ownership and unowned numbered sections refuse the whole
+    observation. Unrelated outputs and enabled renderer-owned bookends are
+    never returned. Missing output directories are not created.
+
+    The absolute paths confer no deletion authority: hydration independently
+    repeats admission and its pre-write Source and late per-file unlink checks.
+    """
+    validate_hydration_paths(project_root)
+    root = project_root.absolute()
+    source = root / "manuscript"
+    originals = _hydration_source_bytes(root)
+    stale = _stale_hydration_members(root, source, root / "output" / "manuscript", originals)
+    _verify_hydration_sources(root, source, originals)
+    return tuple(path for path, _digest in stale)
+
+
+def hydrate_manuscript_tree(
+    project_root: Path,
+    render: Callable[[str, str], str],
+    *,
+    dry_run: bool = False,
+) -> tuple[int, int]:
+    """Prepare every source before confined writes; retain unrelated destination files.
+
+    ``render(filename, content)`` owns the project's substitution and strictness.
+    Source code admits numbered sections and config.yaml/preamble.md/references.bib;
+    a manifest records their prior bytes but cannot grant new deletion authority.
+    Only unchanged files bound by the prior ownership manifest can be removed.
+    Unowned numbered render inputs refuse admission without modifying their bytes.
+    The two enabled transmission bookends belong to the separate render stage.
+    Dry runs perform the same validation and never create output directories.
+    """
+    validate_hydration_paths(project_root)
+    root = project_root.absolute()
+    source = root / "manuscript"
+    destination = root / "output" / "manuscript"
+    originals = _hydration_source_bytes(root)
+    prepared: dict[str, bytes] = {}
+    changed = injected = total = 0
+    for name, content in originals.items():
+        path = source / name
+        if path.suffix == ".md":
+            text = content.decode("utf-8")
+            result = render(path.name, text)
+            if not isinstance(result, str):
+                raise ValueError("manuscript renderer must return text")
+            result = sanitize_machine_local_text(result)
+            changed += result != text
+            injected += len(re.findall(r"\{\{(\w+)\}\}", text)) - len(re.findall(r"\{\{(\w+)\}\}", result))
+            content = result.encode("utf-8")
+        elif path.suffix.lower() in PUBLICATION_TEXT_SUFFIXES:
+            try:
+                text = content.decode("utf-8")
+            except UnicodeDecodeError:
+                pass
+            else:
+                if path.name == "config.yaml":
+                    from infrastructure.validation.content.manuscript_config import unresolved_config_text_tokens
+
+                    tokens = unresolved_config_text_tokens(text)
+                    if tokens:
+                        raise ValueError("unresolved config token(s) before normalization: " + ", ".join(tokens))
+                result = sanitize_machine_local_text(text)
+                if result != text:
+                    content = result.encode("utf-8")
+                    changed += 1
+        if len(content) > _HYDRATION_FILE_BYTES:
+            raise ValueError("hydrated member exceeds its file-size budget")
+        total += len(content) + len(originals[path.name])
+        if total > _HYDRATION_TOTAL_BYTES:
+            raise ValueError("hydration exceeds its aggregate byte budget")
+        prepared[path.name] = content
+    stale = _stale_hydration_members(root, source, destination, prepared)
+    manifest_path = destination / _HYDRATION_MANIFEST
+    # Re-read through no-follow descriptors before any mutation, including dry runs.
+    _verify_hydration_sources(root, source, originals)
+    manifest = {
+        "schema_version": _HYDRATION_SCHEMA,
+        "files": {name: hashlib.sha256(content).hexdigest() for name, content in sorted(prepared.items())},
+    }
+    manifest_bytes = (json.dumps(manifest, sort_keys=True) + "\n").encode()
+    if len(manifest_bytes) > _HYDRATION_MANIFEST_BYTES:
+        raise ValueError("hydration ownership manifest exceeds its byte budget")
+    if dry_run:
+        return changed, injected
+    for name, content in prepared.items():
+        atomic_write_bytes_confined(root, destination / name, content)
+    for path, digest in stale:
+        # This retains a late regular-file edit/replacement diagnostic. These
+        # per-file writes/deletions are neither a tree transaction nor CAS.
+        content = read_bytes_confined(root, path, max_bytes=_HYDRATION_FILE_BYTES)
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise ValueError("stale generated manuscript changed before removal")
+        unlink_confined(root, path)
+    atomic_write_bytes_confined(root, manifest_path, manifest_bytes)
+    return changed, injected

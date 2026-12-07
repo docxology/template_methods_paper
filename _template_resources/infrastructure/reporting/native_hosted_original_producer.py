@@ -8,11 +8,9 @@ native, Code, original-process or publication acceptance on its own.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import stat
-import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -23,7 +21,7 @@ from infrastructure.core.implementation_custody import source_file_bytes
 from infrastructure.project.public_acceptance_evidence import evidence_directory
 from infrastructure.project.public_hosted_origin import MAX_ARCHIVE, _context
 from infrastructure.project.public_reference_git import remaining
-from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
+from infrastructure.reporting.native_cell_selection import native_transport_scopes, validate_native_transport_receipt
 from infrastructure.reporting.native_format_joint_source import (
     NativeOriginalLaunch,
     NativeReaderOperation,
@@ -31,7 +29,7 @@ from infrastructure.reporting.native_format_joint_source import (
     validate_retained_sdk_closure,
 )
 from infrastructure.reporting.native_full_worker_pdfium import NativePDFiumProvider
-from infrastructure.reporting.native_hosted_original_custody import (
+from infrastructure.reporting.native_hosted_transport_archive import (
     MAX_CHUNK,
     MAX_MEMBERS,
     MAX_SHARD,
@@ -41,6 +39,8 @@ from infrastructure.reporting.native_hosted_original_custody import (
     _file_identity,
     _hash,
     _path,
+    encode_transport_zip as _zip,
+    is_transport_output as _mutable_output,
 )
 from infrastructure.reporting.native_source_external_admission import NativeSourceContext
 from infrastructure.reporting.native_tool_producer import current_native_producer_operation
@@ -56,24 +56,6 @@ class NativeHostedTransportRequest:
     run_id: int
 
 
-def _zip(members: Mapping[str, bytes]) -> bytes:
-    destination = io.BytesIO()
-    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_STORED) as archive:
-        for label, body in sorted(members.items()):
-            entry = zipfile.ZipInfo(label, date_time=(1980, 1, 1, 0, 0, 0))
-            entry.create_system = 3
-            entry.external_attr = (stat.S_IFREG | 0o600) << 16
-            archive.writestr(entry, body)
-    return destination.getvalue()
-
-
-def _mutable_output(label: str) -> bool:
-    path = Path(label)
-    return path.is_relative_to("output") or any(
-        path.is_relative_to(Path("projects") / scope / "output") for scope in PUBLIC_PROJECT_NAMES
-    )
-
-
 def pack_native_hosted_originals(
     source: NativeSourceContext,
     originals: Mapping[str, NativeOriginalLaunch],
@@ -84,7 +66,7 @@ def pack_native_hosted_originals(
     deadline: float,
     native_receipt: ArtifactSnapshot,
 ) -> dict[str, Any]:
-    """Freeze the actual all25 originals before the same Source owner closes.
+    """Freeze the actual selected originals before the same Source owner closes.
 
     The supplied originals must have completed genuine supervision and exact
     Source/Code closure. No receipt-decoding or arbitrary path census can mint
@@ -96,8 +78,7 @@ def pack_native_hosted_originals(
     if producer is None or producer.source is not source or producer.deadline != deadline:
         raise ValueError("native transport requires the genuine live Source producer and its original clock")
     _context(repository, run_id, source.reference.commit)
-    if tuple(originals) != PUBLIC_PROJECT_NAMES:
-        raise ValueError("native transport requires the complete ordered Source public roster")
+    selected = native_transport_scopes(tuple(originals))
     root = source.bindings.current_root
     directory = evidence_directory(root, directory, fresh=True)
     directory.mkdir(parents=True, mode=0o700)
@@ -116,16 +97,9 @@ def pack_native_hosted_originals(
 
     held_receipt = SnapshotReader(root).read(native_receipt.relative)
     receipt_data = held_receipt.json_object()
-    expected_gates = {scope + ":formats" for scope in PUBLIC_PROJECT_NAMES}
-    if (
-        held_receipt.content != native_receipt.content
-        or held_receipt.sha256 != native_receipt.sha256
-        or set(receipt_data.get("gates", {})) != expected_gates
-        or any(row.get("status") != "pass" for row in receipt_data["gates"].values())
-        or receipt_data.get("native_formats", {}).get("selected_projects") != list(PUBLIC_PROJECT_NAMES)
-        or receipt_data["native_formats"].get("observed_projects") != len(PUBLIC_PROJECT_NAMES)
-    ):
-        raise ValueError("native transport requires the actual complete validated all25 native receipt")
+    if held_receipt.content != native_receipt.content or held_receipt.sha256 != native_receipt.sha256:
+        raise ValueError("native transport requires its unchanged genuinely held native receipt")
+    validate_native_transport_receipt(selected, receipt_data)
 
     def admit(label: str, digest: str | None = None) -> None:
         label = _path(label)
@@ -186,7 +160,7 @@ def pack_native_hosted_originals(
         if native.sha256 != original.native_execution_sha256:
             raise ValueError("native producer original observation differs from genuine held completion")
         operation = NativeReaderOperation(source, deadline, {scope: original}, {scope: original.pdfium_provider})
-        reader.native_operation = operation
+        reader.bind_native_operation(operation)
         _, descriptor = validate_original_joint_launch(
             specification.json_object(), specification, process, closure, reader, operation
         )
@@ -300,7 +274,7 @@ def pack_native_hosted_originals(
         "hosted_run_id": run_id,
         "source_commit": source.reference.commit,
         "source_identity": source.reference.source_identity,
-        "scopes": list(PUBLIC_PROJECT_NAMES),
+        "scopes": list(selected),
         "originals": original_rows,
         "pdfium_wheels": wheel_rows,
         "shards": shards,

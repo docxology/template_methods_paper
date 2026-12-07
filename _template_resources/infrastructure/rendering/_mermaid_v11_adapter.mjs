@@ -32,8 +32,8 @@ if (request === null || Array.isArray(request) ||
 // Source-pinned CLI11 has no fontEmbed API. Its declared default theme,
 // platform fonts and exact source paint are admitted independently; this
 // profile never borrows CLI12 font embedding or native proof.
-if (!/^20\.[0-9]+\.[0-9]+$/.test(process.versions.node)) {
-  throw new Error("Source-pinned Mermaid11 requires its genuinely selected Node20 profile");
+if (!/^24\.[0-9]+\.[0-9]+$/.test(process.versions.node)) {
+  throw new Error("Source-pinned Mermaid11 requires its genuinely selected Node24 profile");
 }
 const expectedProfile = {
   theme: "default", font_embed: false, background_color: "white",
@@ -45,7 +45,7 @@ if (profile === null || Array.isArray(profile) || typeof profile !== "object" ||
     JSON.stringify(Object.keys(profile).sort()) !== JSON.stringify(Object.keys(expectedProfile).sort()) ||
     Object.entries(expectedProfile).some(([key, value]) =>
       typeof profile[key] !== typeof value || profile[key] !== value)) {
-  throw new Error("Mermaid adapter rendering profile changes the source-owned legacy default theme");
+  throw new Error("Mermaid adapter rendering profile changes the source-owned default theme");
 }
 for (const name of ["package_root", "input", "output"]) {
   if (typeof request[name] !== "string" || !path.isAbsolute(request[name]) ||
@@ -82,7 +82,15 @@ function libraryIdentity(info) {
     name => [name, String(info[name])],
   ));
 }
+function isLinuxKernelVirtualProvider(filename) {
+  return process.platform === "linux" && filename === "linux-vdso.so.1";
+}
 function observeLiveLibraryBody(filename) {
+  // The actual Node API names the kernel mapping; it supplies no file body.
+  if (isLinuxKernelVirtualProvider(filename)) {
+    return { path: filename, status: "unsupported-kernel-virtual-provider",
+      reason: "linux-kernel-vdso-has-no-regular-file-body; separate-kernel-closure-required" };
+  }
   let descriptor;
   try {
     descriptor = fs.openSync(filename, "r");
@@ -124,7 +132,8 @@ function retainLiveLoadedReport(phase) {
       report.header.nodejsVersion !== process.version ||
       !Array.isArray(report.sharedObjects) || report.sharedObjects.length > 4096 ||
       report.sharedObjects.some(name => typeof name !== "string" ||
-        !path.isAbsolute(name) || name.length > 4096 || name.includes("\0"))) {
+        (!path.isAbsolute(name) && !isLinuxKernelVirtualProvider(name)) ||
+        name.length > 4096 || name.includes("\0"))) {
     throw new Error("Actual Node diagnostic API lacks its finite original loaded-library observation");
   }
   const loadedLibraryBodies = report.sharedObjects.map(observeLiveLibraryBody);

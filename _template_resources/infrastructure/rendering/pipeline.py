@@ -11,90 +11,80 @@ This module coordinates the PDF rendering stage by:
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import os
 from pathlib import Path
 from typing import Any
 
-from infrastructure.core.exceptions import ValidationError
+from infrastructure.core.exceptions import RenderingError, ValidationError
+from infrastructure.core.logging.diagnostic import DiagnosticReporter
 from infrastructure.core.logging.utils import get_logger, log_live_resource_usage, log_success
+from infrastructure.core.project_paths import resolve_source_manuscript_dir
 from infrastructure.project.discovery import resolve_project_root
+from infrastructure.rendering import RenderManager
 from infrastructure.rendering._combined_exports import (  # noqa: F401
     combined_source_files as combined_source_files,
+)
+from infrastructure.rendering._combined_exports import (
     html_combined_source_files as html_combined_source_files,
+)
+from infrastructure.rendering._combined_exports import (
     render_combined_docx as render_combined_docx,
+)
+from infrastructure.rendering._combined_exports import (
     render_combined_epub as render_combined_epub,
+)
+from infrastructure.rendering._combined_exports import (
     render_combined_outputs as render_combined_outputs,
 )
 from infrastructure.rendering._manuscript_source import (  # noqa: F401
     clean_stale_render_deliverables as clean_stale_render_deliverables,
-    has_generated_manuscript_ordering as has_generated_manuscript_ordering,
-    is_project_resolved as is_project_resolved,
+)
+from infrastructure.rendering._manuscript_source import (
     load_project_config_yaml as load_project_config_yaml,
+)
+from infrastructure.rendering._manuscript_source import (
     log_manuscript_composition as log_manuscript_composition,
+)
+from infrastructure.rendering._manuscript_source import (
     render_individual_files as render_individual_files,
+)
+from infrastructure.rendering._manuscript_source import (
     resolve_manuscript_dir as resolve_manuscript_dir,
+)
+from infrastructure.rendering._manuscript_source import (
     run_manuscript_variable_script as run_manuscript_variable_script,
-    run_override_script as run_override_script,
-    unresolved_config_tokens as unresolved_config_tokens,
+)
+from infrastructure.rendering._manuscript_source import (
     validate_latex_packages as validate_latex_packages,
+)
+from infrastructure.rendering._manuscript_source import (
     verify_config_tokens_resolved as verify_config_tokens_resolved,
 )
+from infrastructure.rendering._paper_frontmatter import declared_frontmatter, resolve_paper_layout
 from infrastructure.rendering._pipeline_summary import (
     generate_rendering_summary,
     log_rendering_summary,
     verify_pdf_outputs,
     verify_render_outputs,
 )
+from infrastructure.rendering._untrusted_web import hold_untrusted_project, prepare_project_web
 from infrastructure.rendering.config import RenderingConfig
 from infrastructure.rendering.manuscript_discovery import discover_manuscript_files, verify_figures_exist
-from infrastructure.rendering import RenderManager
-from infrastructure.core.logging.diagnostic import DiagnosticReporter
+from infrastructure.rendering.native_render_custody import native_render_custody
+from infrastructure.rendering.web_renderer import WebRenderer
+from infrastructure.core.files.project_lock import project_output_lock
+from infrastructure.validation.content.manuscript_config import (
+    has_generated_manuscript_ordering as has_generated_manuscript_ordering,
+)
+from infrastructure.validation.content.manuscript_config import (
+    is_project_resolved as is_project_resolved,
+)
+from infrastructure.validation.content.manuscript_config import (
+    unresolved_config_tokens as unresolved_config_tokens,
+)
 
 logger = get_logger(__name__)
-
-
-def _write_override_composition(project_root: Path, project_name: str) -> None:
-    """Bind a render-boundary composition receipt for custom-PDF lanes.
-
-    The shared web/combined lanes emit ``manuscript_composition.json``
-    (consumed by the rendered-provenance validation check); a project
-    ``scripts/_render_pdf_override.py`` builds its combined PDF directly
-    and would otherwise render without that receipt.  The override's
-    token-substituted combined markdown (``output/pdf/temp_combined.md``)
-    is promoted to the stable combined artifact and the receipt binds it
-    to the discovered canonical manuscript inputs, mirroring
-    :func:`~infrastructure.rendering.manuscript_composition.write_manuscript_composition`
-    usage in the standard lanes.
-    """
-    from infrastructure.rendering._manuscript_source import resolve_source_manuscript_dir
-    from infrastructure.rendering.manuscript_composition import write_manuscript_composition
-    from infrastructure.rendering.manuscript_discovery import discover_manuscript_files
-
-    try:
-        source_dir = resolve_source_manuscript_dir(project_root)
-        rendered_inputs = discover_manuscript_files(source_dir)
-        if not rendered_inputs:
-            logger.warning("Override composition skipped: no canonical manuscript inputs")
-            return
-        temp_combined = project_root / "output" / "pdf" / "temp_combined.md"
-        if not temp_combined.is_file():
-            logger.warning("Override composition skipped: no combined markdown from override render")
-            return
-        combined_md = project_root / "output" / "web" / "_combined_manuscript.md"
-        combined_text = temp_combined.read_text(encoding="utf-8")
-        if not combined_md.exists() or combined_md.read_text(encoding="utf-8") != combined_text:
-            combined_md.parent.mkdir(parents=True, exist_ok=True)
-            combined_md.write_text(combined_text, encoding="utf-8")
-        write_manuscript_composition(
-            project_root,
-            project_name,
-            rendered_inputs,
-            combined_md,
-            algorithm="shared-combined-markdown-v1",
-        )
-        logger.info("Override render composition receipt bound to: %s", combined_md)
-    except Exception as exc:  # noqa: BLE001 — provenance must not fail the render
-        logger.warning("Override composition receipt could not be written: %s", exc)
 
 
 def _write_transmission_bookends(project_root: Path, project_name: str, *, repo_root: Path) -> None:
@@ -110,7 +100,6 @@ class RenderPipelineDependencies:
     resolve_project: Callable[[Path, str], Path] = resolve_project_root
     hydrate_manuscript: Callable[..., int] = run_manuscript_variable_script
     write_bookends: Callable[..., None] = _write_transmission_bookends
-    run_override: Callable[[Path, Path], int] = run_override_script
     validate_latex: Callable[..., int] = validate_latex_packages
     verify_figures: Callable[[Path, Path], dict[str, Any]] = verify_figures_exist
     discover_manuscript: Callable[[Path], list[Path]] = discover_manuscript_files
@@ -121,6 +110,61 @@ class RenderPipelineDependencies:
     generate_summary: Callable[..., dict[str, Any]] = generate_rendering_summary
     log_summary: Callable[[dict[str, Any]], None] = log_rendering_summary
     verify_outputs: Callable[..., bool] = verify_render_outputs
+
+
+def _prepare_bookends_before_hydration(
+    project_root: Path, project_name: str, root: Path, deps: RenderPipelineDependencies
+) -> None:
+    """Prepare native assets before a project seals their visualization evidence."""
+    source = resolve_source_manuscript_dir(project_root)
+    candidates = [source]
+    consumed = project_root / "output" / "manuscript"
+    if consumed.is_dir() and any(consumed.glob("*.md")):
+        candidates.append(consumed)
+    # An explicit consumed paper layout must never acquire legacy bookends,
+    # even when the source config still describes a different layout.
+    try:
+        if any(declared_frontmatter(deps.load_project_config(directory)) for directory in candidates):
+            return
+    except RenderingError:
+        # Hydration may resolve a provisional layout; the final consumed
+        # manuscript still passes the existing strict admission below.
+        return
+    try:
+        deps.write_bookends(project_root, project_name, repo_root=root)
+    except Exception as exc:  # noqa: BLE001 — bookends must not block rendering
+        logger.warning("Transmission bookend preparation skipped: %s", exc)
+
+
+def _render_untrusted_project(repo_root: Path, project_name: str, *, skip_manuscript_hydration: bool) -> int:
+    """Render prepared HTML only from the admitted lexical project slot."""
+    env = dict(os.environ)
+    profile = RenderingConfig.from_env(env).security()
+    if not skip_manuscript_hydration:
+        raise RenderingError("untrusted Stage 3 requires --skip-manuscript-hydration and prepared inputs")
+    if native_render_custody("untrusted Stage 3 cannot use a native render origin") is not None:
+        raise RenderingError("untrusted Stage 3 cannot use native render launchers")
+
+    with (
+        hold_untrusted_project(repo_root, project_name) as (project_root, directory),
+        project_output_lock(project_root),
+    ):
+        if not directory.matches_path():
+            raise RenderingError("Untrusted Stage 3 project slot changed during admission")
+        info = os.fstat(directory.descriptor)
+        identity = (info.st_dev, info.st_ino)
+        output_dir = project_root / "output"
+        profile.validate_output_tree(output_dir)
+        prepared = prepare_project_web(project_root, expected_root_identity=identity)
+        settings = RenderingConfig.from_project_config(prepared.config, env=env)
+        if not settings.enable_html or any(
+            (settings.enable_pdf, settings.enable_slides, settings.enable_docx, settings.enable_epub)
+        ):
+            raise RenderingError("untrusted Stage 3 supports only the HTML format")
+
+        config = replace(settings, output_dir=str(output_dir), web_dir=str(output_dir / "web"))
+        WebRenderer(config)._render_untrusted_combined(prepared, project_anchor=(project_root, identity))
+    return 0
 
 
 def _render_pipeline_impl(
@@ -134,6 +178,8 @@ def _render_pipeline_impl(
     deps = dependencies or RenderPipelineDependencies()
     logger.info(f"Executing PDF rendering pipeline for project '{project_name}'...")
     root = repo_root or Path(__file__).parent.parent.parent
+    if os.environ.get("RENDER_SECURITY_PROFILE", "trusted-local") != "trusted-local":
+        return _render_untrusted_project(root, project_name, skip_manuscript_hydration=skip_manuscript_hydration)
     project_root = deps.resolve_project(root, project_name)
     if not project_root.is_dir():
         logger.error(f"Project directory not found: {project_root}")
@@ -148,10 +194,10 @@ def _render_pipeline_impl(
     if skip_manuscript_hydration:
         logger.info("Skipping manuscript-variable hydration (--skip-manuscript-hydration)")
     else:
+        _prepare_bookends_before_hydration(project_root, project_name, root, deps)
         hydration_exit = deps.hydrate_manuscript(project_root, template_repo_root=root)
         if hydration_exit != 0:
             return hydration_exit
-
     try:
         manuscript_dir = resolve_manuscript_dir(project_root)
     except ValidationError as exc:
@@ -161,25 +207,14 @@ def _render_pipeline_impl(
         for suggestion in exc.suggestions:
             logger.error("   %s", suggestion)
         return 1
-
-    try:
-        deps.write_bookends(project_root, project_name, repo_root=root)
-    except Exception as exc:  # noqa: BLE001 — bookends must not block rendering
-        logger.warning("Transmission bookend generation skipped: %s", exc)
-
-    override_script = project_root / "scripts" / "_render_pdf_override.py"
-    if override_script.exists():
-        stale_override_pdf = project_root / "output" / "pdf" / f"{Path(project_name).name}_combined.pdf"
+    # Paper-frontmatter admission excludes transmission semantics. Do not run
+    # the legacy producer, which also consults source-project configuration,
+    # against this explicit consumed paper layout.
+    if not declared_frontmatter(deps.load_project_config(manuscript_dir)):
         try:
-            stale_override_pdf.unlink(missing_ok=True)
-        except OSError as exc:
-            logger.error("Could not remove stale override PDF %s: %s", stale_override_pdf, exc)
-            return 1
-        exit_code = deps.run_override(project_root, override_script)
-        if exit_code == 0:
-            _write_override_composition(project_root, project_name)
-        return exit_code
-
+            deps.write_bookends(project_root, project_name, repo_root=root)
+        except Exception as exc:  # noqa: BLE001 — bookends must not block rendering
+            logger.warning("Transmission bookend generation skipped: %s", exc)
     if deps.validate_latex() != 0:
         return 1
 
@@ -200,38 +235,23 @@ def _render_pipeline_impl(
     log_manuscript_composition(source_files)
 
     try:
-        project_yaml = deps.load_project_config(manuscript_dir)
-        env_config = RenderingConfig.from_project_config(project_yaml)
-        config = RenderingConfig(
+        settings = RenderingConfig.from_project_config(deps.load_project_config(manuscript_dir))
+        output_dir = project_root / "output"
+        config = replace(
+            settings,
             manuscript_dir=str(manuscript_dir),
-            figures_dir=str(project_root / "output" / "figures"),
-            output_dir=str(project_root / "output"),
-            pdf_dir=str(project_root / "output" / "pdf"),
-            web_dir=str(project_root / "output" / "web"),
-            slides_dir=str(project_root / "output" / "slides"),
-            docx_dir=str(project_root / "output" / "docx"),
-            epub_dir=str(project_root / "output" / "epub"),
-            slide_theme=env_config.slide_theme,
-            slides_profile=env_config.slides_profile,
-            slides_max_prose_words=env_config.slides_max_prose_words,
-            slides_max_table_rows=env_config.slides_max_table_rows,
-            slides_min_figure_area_percent=env_config.slides_min_figure_area_percent,
-            slides_title_font_pt=env_config.slides_title_font_pt,
-            slides_body_font_pt=env_config.slides_body_font_pt,
-            slides_figure_label_font_pt=env_config.slides_figure_label_font_pt,
-            slides_reader_href=env_config.slides_reader_href,
-            enable_pdf=env_config.enable_pdf,
-            enable_html=env_config.enable_html,
-            enable_slides=env_config.enable_slides,
-            enable_docx=env_config.enable_docx,
-            enable_epub=env_config.enable_epub,
-            latex_compiler=env_config.latex_compiler,
-            pandoc_path=env_config.pandoc_path,
+            figures_dir=str(output_dir / "figures"),
+            output_dir=str(output_dir),
+            pdf_dir=str(output_dir / "pdf"),
+            web_dir=str(output_dir / "web"),
+            slides_dir=str(output_dir / "slides"),
+            docx_dir=str(output_dir / "docx"),
+            epub_dir=str(output_dir / "epub"),
         )
         manager = deps.manager_factory(
             config,
             manuscript_dir=manuscript_dir,
-            figures_dir=project_root / "output" / "figures",
+            figures_dir=output_dir / "figures",
         )
         log_success("Initialized RenderManager from infrastructure.rendering", logger)
         logger.info(
@@ -244,6 +264,7 @@ def _render_pipeline_impl(
         return 1
 
     md_files = [f for f in source_files if f.suffix == ".md"]
+    paper_layout = resolve_paper_layout(manuscript_dir, tuple(md_files))
     try:
         clean_stale_render_deliverables(manager, source_files, project_name)
     except OSError as exc:
@@ -252,7 +273,12 @@ def _render_pipeline_impl(
     rendered_count, failed_files = deps.render_individual(manager, source_files, reporter)
 
     if md_files:
-        deps.render_combined(manager, md_files, manuscript_dir, project_name, reporter, rendered_count)
+        if paper_layout.frontmatter:
+            deps.render_combined(
+                manager, md_files, manuscript_dir, project_name, reporter, rendered_count, paper_layout=paper_layout
+            )
+        else:
+            deps.render_combined(manager, md_files, manuscript_dir, project_name, reporter, rendered_count)
 
     if reporter.events:
         reporter.print_report()
@@ -270,6 +296,19 @@ def _render_pipeline_impl(
     deps.log_summary(summary)
     if failed_files:
         logger.error(f"PDF rendering pipeline failed: {len(failed_files)} manuscript file(s) had render errors")
+        return 1
+    # The authoritative verdict for the current outputs already exists; a run
+    # that finished without per-file errors must still be refused when that
+    # verdict is false. The verdict names its own failing clause above
+    # (combined manuscript PDF absent or too small, no PDF files in the output
+    # tree, a failing compilation, or an uncleared LaTeX warning policy), so
+    # this refusal carries the decision instead of a second copy of it.
+    if not deps.verify_outputs(project_name, repo_root=root):
+        logger.error(
+            "PDF rendering pipeline refused: the render verdict above names the failing clause "
+            "(combined manuscript PDF absent or too small, no PDF files in the output tree, a failing "
+            "compilation, or an uncleared LaTeX warning policy)"
+        )
         return 1
     log_success("PDF rendering pipeline completed", logger)
     return 0
@@ -294,12 +333,7 @@ def execute_render_pipeline(
             dependencies=deps,
         )
         if exit_code == 0:
-            outputs_valid = deps.verify_outputs(project_name, repo_root=root)
-            if outputs_valid:
-                log_success("PDF rendering complete - ready for validation", logger)
-            else:
-                logger.error("PDF rendering completed but output verification failed")
-                exit_code = 1
+            log_success("PDF rendering complete - ready for validation", logger)
         else:
             logger.error("PDF rendering failed - check logs for details")
 

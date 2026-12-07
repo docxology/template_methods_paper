@@ -42,7 +42,7 @@ from infrastructure.rendering.manuscript_discovery import discover_manuscript_fi
 REQUIRED_DIRECTORIES = ("src", "tests", "manuscript", "scripts", ".agents/skills")
 REQUIRED_FILES = ("README.md", "AGENTS.md", "pyproject.toml")
 CAPABILITY_MANIFEST_SCHEMA_VERSION = "template-public-capabilities-v1"
-CANONICAL_CI_PYTHON_VERSIONS = ("3.12", "3.13", "3.14")
+CANONICAL_CI_PYTHON_VERSIONS = ("3.14", "3.15")
 RENDER_FORMAT_NAMES = ("pdf", "html", "slides", "docx", "epub")
 
 _HYDRATION_TOKEN_RE = re.compile(r"\{\{[A-Z_][A-Z0-9_]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}")
@@ -196,8 +196,8 @@ def audit_public_capability(repo_root: Path | str, project: str) -> PublicCapabi
     """Audit one qualified public project using only repository-local facts."""
     root = Path(repo_root).resolve()
     project_root = root / "projects" / project
-    missing_paths = tuple(
-        path for path in (*REQUIRED_DIRECTORIES, *REQUIRED_FILES) if not (project_root / path).exists()
+    missing_paths = tuple(path for path in REQUIRED_DIRECTORIES if not (project_root / path).is_dir()) + tuple(
+        path for path in REQUIRED_FILES if not (project_root / path).is_file()
     )
     source_files = tuple(_python_files(project_root / "src"))
     test_python_files = tuple(_python_files(project_root / "tests"))

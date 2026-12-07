@@ -19,6 +19,8 @@ from infrastructure.core.implementation_custody import (
     verify_implementation_custody,
 )
 from infrastructure.core.pipeline.multi_project import MultiProjectResult
+from infrastructure.core.pipeline.outcomes import RunResult
+from infrastructure.core.pipeline.worker_transport import stage_results_to_payload
 from infrastructure.project.project_info import ProjectInfo
 
 SCHEMA = "template-multi-project-summary/1"
@@ -32,6 +34,36 @@ def _summary_bootstrap(implementation: Path) -> str:
         + "sys.path.insert(0,sys.argv.pop(1))\n"
         "runpy.run_module('infrastructure.core.pipeline.multi_project_summary_worker',run_name='__main__')\n"
     )
+
+
+def _run_claim(run: RunResult) -> dict:
+    return {
+        "expected_stage_keys": run.expected_stage_keys,
+        "outcomes": [outcome.to_dict() for outcome in run.outcomes],
+    }
+
+
+def _stable(result: MultiProjectResult) -> dict:
+    """Keep the aggregate request stable across in-memory result changes."""
+    shared = result.shared_infrastructure_result
+    return {
+        "project_results": {name: stage_results_to_payload(rows) for name, rows in result.project_results.items()},
+        "infra_test_duration": result.infra_test_duration,
+        "total_duration": result.total_duration,
+        "successful_projects": result.successful_projects,
+        "failed_projects": result.failed_projects,
+        "expected_projects": result.expected_projects,
+        "run_results": {name: _run_claim(run) for name, run in result.run_results.items()},
+        "shared_infrastructure_exit_code": result.shared_infrastructure_exit_code,
+        "shared_infrastructure_result": (
+            {
+                "stage_results": stage_results_to_payload(shared.stage_results),
+                "run_result": _run_claim(shared.run_result),
+            }
+            if shared is not None
+            else None
+        ),
+    }
 
 
 def write_summary_reports(
@@ -51,7 +83,7 @@ def write_summary_reports(
             "schema_version": SCHEMA,
             "nonce": uuid.uuid4().hex,
             "custody": custody,
-            "result": asdict(result),
+            "result": _stable(result),
             "projects": [asdict(project) for project in projects],
         }
         content = json.dumps(payload, sort_keys=True, default=str, allow_nan=False).encode()

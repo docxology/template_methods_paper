@@ -7,11 +7,15 @@ import tempfile
 import time
 from pathlib import Path
 
-from infrastructure.core.determinism import deterministic_subprocess_env, resolve_source_date_epoch
+from infrastructure.core.determinism import (
+    deterministic_subprocess_env,
+    resolve_source_date_epoch,
+)
 from infrastructure.core.exceptions import CompilationError
 from infrastructure.core.logging.utils import get_logger
 from infrastructure.rendering._pdf_latex_validation import validate_pdf_structure
 from infrastructure.rendering.native_render_custody import native_render_custody
+from infrastructure.rendering.security import RenderSecurityProfile
 
 logger = get_logger(__name__)
 
@@ -31,40 +35,8 @@ _TEXT_SIDECAR_EXTENSIONS = (*_STALE_AUX_EXTENSIONS, ".log")
 
 _SIGPIPE_RETURNCODES = {-13, 141}
 
-# TeX Live 2026's beamer redefines \reserved@a in a way that trips the LaTeX
-# kernel parameter-number guard, emitting
-#   ! Illegal parameter number in definition of \reserved@a.
-# on every run. xelatex exits non-zero, yet still writes a fully valid PDF.
-# This is the *only* error signature we tolerate on a non-zero exit, and only
-# when the produced PDF exists and passes structural validation. Any other
-# error signature, a missing PDF, or a structurally invalid PDF still fails.
-_BEAMER_RESERVED_A_SIGNATURE = r"Illegal parameter number in definition of \reserved@a"
 _PDF_CANONICALIZATION_TIMEOUT_SECONDS = 300
 _PDF_CANONICALIZATION_WORKER = "infrastructure.rendering._pdf_canonicalization_worker"
-
-
-def _is_tolerable_beamer_reserved_a(
-    returncode: int,
-    pdf_exists: bool,
-    pdf_valid: bool,
-    log_content: str,
-) -> bool:
-    """Return whether a non-zero exit is the benign TeX Live 2026 beamer warning.
-
-    Tolerate the failure only when ALL hold:
-
-    * the compiler exited non-zero (otherwise there is nothing to tolerate),
-    * a PDF was actually produced and is structurally valid, and
-    * the log contains the exact ``\\reserved@a`` parameter-number signature.
-
-    A missing/invalid PDF or any other error signature returns ``False`` so the
-    normal :class:`CompilationError` path runs.
-    """
-    if returncode == 0:
-        return False
-    if not (pdf_exists and pdf_valid):
-        return False
-    return _BEAMER_RESERVED_A_SIGNATURE in log_content
 
 
 def _clean_stale_aux_files(output_dir: Path, tex_stem: str) -> None:
@@ -248,6 +220,8 @@ def compile_latex(
     compiler: str = "xelatex",
     timeout: int = 300,
     passes: int = 2,
+    *,
+    security_profile: RenderSecurityProfile | None = None,
 ) -> Path:
     """Compile LaTeX file to PDF.
 
@@ -256,10 +230,14 @@ def compile_latex(
         output_dir: Directory for output
         compiler: Compiler command (xelatex, pdflatex)
         timeout: Timeout in seconds
+        security_profile: Optional output and subprocess policy.
 
     Returns:
         Path to generated PDF
     """
+    if security_profile is not None and security_profile.untrusted:
+        raise CompilationError("Untrusted TeX requires an operating-system filesystem sandbox")
+
     tex_path = Path(tex_file)
     out_dir = Path(output_dir) if output_dir is not None else tex_path.parent
 
@@ -311,19 +289,6 @@ def compile_latex(
                         continue
 
                     result = recovery_result
-
-                # TeX Live 2026 beamer emits the \reserved@a parameter-number
-                # error and exits non-zero while still producing a valid PDF.
-                # Downgrade that one signature to a warning and accept the PDF;
-                # everything else falls through to the failure path below.
-                if _is_tolerable_beamer_reserved_a(result.returncode, pdf_exists, pdf_valid, log_content):
-                    logger.warning(
-                        "Tolerating TeX Live 2026 beamer \\reserved@a warning "
-                        "(exit code %d) — a valid PDF was produced on pass %d",
-                        result.returncode,
-                        i + 1,
-                    )
-                    continue
 
                 if not log_content:
                     log_content = "No log file"

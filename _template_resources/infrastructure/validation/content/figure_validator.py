@@ -52,13 +52,22 @@ def validate_configured_cover_accessibility(
     return [f"Tagged PDF requires non-empty {section_name}.cover.alt when {section_name}.cover.image is configured"]
 
 
-def _scan_manuscript_references(manuscript_dir: Path) -> set[str]:
+def _scan_manuscript_references(manuscript_dir: Path, manuscript_files: Iterable[Path] | None = None) -> set[str]:
     """Return all figure labels and references found in manuscript files."""
     referenced: set[str] = set()
-    if not manuscript_dir.exists():
-        return referenced
-    for md_file in manuscript_dir.rglob("*.md"):
-        if md_file.name in _SKIP_DOCS:
+    paths: Iterable[Path]
+    if manuscript_files is None:
+        if not manuscript_dir.exists():
+            return referenced
+        paths = manuscript_dir.rglob("*.md")
+    else:
+        paths = tuple(manuscript_files)
+        for path in paths:
+            path.resolve(strict=True).relative_to(manuscript_dir.resolve(strict=True))
+            if not path.is_file():
+                raise ValueError(f"Manuscript input is not a file: {path}")
+    for md_file in paths:
+        if manuscript_files is None and md_file.name in _SKIP_DOCS:
             continue
         try:
             text = _strip_reference_examples(
@@ -72,6 +81,8 @@ def _scan_manuscript_references(manuscript_dir: Path) -> set[str]:
             referenced.update(_normalise_figure_label(label) for label in _PANDOC_FIGURE_REF_PATTERN.findall(text))
             referenced.update(_normalise_figure_label(label) for label in _PANDOC_IMAGE_LABEL_PATTERN.findall(text))
         except (OSError, UnicodeDecodeError) as e:
+            if manuscript_files is not None:
+                raise
             logger.warning(f"Could not read {md_file.name}: {e}")
     return referenced
 
@@ -148,6 +159,7 @@ def validate_figure_registry(
     *,
     require_accessibility: bool = False,
     additional_manuscript_dirs: Iterable[Path] = (),
+    manuscript_files: Iterable[Path] | None = None,
 ) -> tuple[bool, list[str]]:
     """Validate figure registry against manuscript references.
 
@@ -155,17 +167,19 @@ def validate_figure_registry(
     registered in the figure registry. Skips documentation files (AGENTS.md,
     README.md) when scanning for references. When ``require_accessibility`` is
     true, referenced entries must carry explicit alt text in either the
-    top-level ``alt_text``/``alt`` field or ``metadata.alt_text``.
+    top-level ``alt_text`` field or ``metadata.alt_text``.
 
     Args:
         registry_path: Path to figure registry JSON file
         manuscript_dir: Path to manuscript directory containing markdown files
-        require_accessibility: Opt-in migration gate for explicit figure alt
-            text. The ordinary reference gate remains backwards compatible.
+        require_accessibility: Require explicit figure alt
+            text. The ordinary reference gate validates paths independently of alt text.
         additional_manuscript_dirs: Additional rendered or hydrated manuscript
             trees whose references must be covered by the same registry. This
             prevents producer-injected figures from bypassing a source-only
             accessibility audit.
+        manuscript_files: Exact consumed roster confined to manuscript_dir;
+            None retains recursive authored-tree discovery.
 
     Returns:
         Tuple of (success, list of issues found):
@@ -174,7 +188,7 @@ def validate_figure_registry(
     """
     log_substep("Validating figure registry...", logger)
 
-    referenced_figures = _scan_manuscript_references(manuscript_dir)
+    referenced_figures = _scan_manuscript_references(manuscript_dir, manuscript_files)
     for additional_dir in additional_manuscript_dirs:
         referenced_figures.update(_scan_manuscript_references(additional_dir))
     registered_figures, load_error = _load_registry(registry_path)
@@ -237,7 +251,7 @@ def _missing_accessibility_metadata(
     for label in sorted(referenced_figures & set(registered_figures)):
         record = registered_figures[label]
         metadata = record.get("metadata")
-        alt_text = record.get("alt_text") or record.get("alt")
+        alt_text = record.get("alt_text")
         if not alt_text and isinstance(metadata, dict):
             alt_text = metadata.get("alt_text")
         if not isinstance(alt_text, str) or not alt_text.strip():

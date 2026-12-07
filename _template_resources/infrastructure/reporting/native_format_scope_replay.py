@@ -7,6 +7,11 @@ Original authority and the paired Current producer supplies live tool custody.
 
 from __future__ import annotations
 
+from infrastructure.reporting.native_worker_startup_diagnostics import (
+    _worker_execution_entry,
+    _worker_execution_phase,
+)
+
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -26,6 +31,7 @@ from infrastructure.reporting.native_project_domain import (
 )
 from infrastructure.reporting.native_source_external_admission import NativeSourceContext
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
+from infrastructure.reporting.native_format_acceptance_worker_closing import _record_native_closing_failure
 
 if TYPE_CHECKING:
     from infrastructure.reporting.native_format_pdf_source_decode_bounds import SourceImageDecodeBudget
@@ -107,10 +113,11 @@ def replay_native_scope_evidence(
     current_comparisons: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Execute once before the separate Office reader opens its Source owner."""
-    from infrastructure.core.pipeline.native_analysis_current import replay_current_native_analysis
+    from infrastructure.reporting.native_analysis_current import replay_current_native_analysis
     from infrastructure.reporting.native_format_current_orchestration import current_native_analysis_scope
     from infrastructure.reporting.native_format_acceptance_contracts import NATIVE_SCHEMA
-    from infrastructure.reporting.native_format_acceptance_validation import _file, native_environment_for_replay
+    from infrastructure.reporting.native_format_acceptance_validation import native_environment_for_replay
+    from infrastructure.reporting.native_format_acceptance_evidence import _file
     from infrastructure.reporting.native_format_acceptance_contracts import validate_native_specification
     from infrastructure.reporting.native_office_full_worker_context import NativeOfficeReaderSelection
     from infrastructure.reporting.native_mermaid_runtime_selection import NativeMermaidSelection
@@ -487,6 +494,16 @@ def replay_native_scope_evidence(
         raise
 
 
+def _verify_native_stage_prefix(raw: dict[str, Any], producer: Any) -> None:
+    """Compare the captured graph or failed prefix against the still-live owner."""
+    expected = list(producer.stage_children)
+    if raw["stage_children"] != expected:
+        raise ValueError(
+            "native completed stage bindings changed after capture "
+            f"(completed={len(raw['stage_children'])}, expected={len(expected)})"
+        )
+
+
 def run_native_scope_worker(
     root: Path,
     specification: dict[str, Any],
@@ -512,68 +529,80 @@ def run_native_scope_worker(
     )
     from infrastructure.reporting.native_office_full_worker_context import verify_office_font_nominations
 
-    validate_native_specification(specification)
-    deadline = specification["deadline_monotonic"]
-    verify_office_font_nominations(
-        specification["source_inputs"]["office_fonts"],
-        office_font_files,
-        deadline=deadline,
-    )
-    # Allocate once at this genuine outer worker when no already-held caller
-    # budget is supplied. Every artifact/copy uses this exact same object.
-    if decoded_pixel_budget is None:
-        decoded_pixel_budget = SourceImageDecodeBudget(MAX_SOURCE_IMAGE_OCCURRENCES)
-    if not isinstance(decoded_pixel_budget, SourceImageDecodeBudget):
-        raise ValueError("native Office source needs the actual shared decoder budget")
-    from infrastructure.reporting.native_oracle_phase import NativeOraclePhase, finish_original_native_oracle_phase
+    with _worker_execution_phase("scope-setup"):
+        validate_native_specification(specification)
+        deadline = specification["deadline_monotonic"]
+        verify_office_font_nominations(
+            specification["source_inputs"]["office_fonts"],
+            office_font_files,
+            deadline=deadline,
+        )
+        # Allocate once at this genuine outer worker when no already-held caller
+        # budget is supplied. Every artifact/copy uses this exact same object.
+        if decoded_pixel_budget is None:
+            decoded_pixel_budget = SourceImageDecodeBudget(MAX_SOURCE_IMAGE_OCCURRENCES)
+        if not isinstance(decoded_pixel_budget, SourceImageDecodeBudget):
+            raise ValueError("native Office source needs the actual shared decoder budget")
+        from infrastructure.reporting.native_oracle_phase import NativeOraclePhase, finish_original_native_oracle_phase
 
     oracle_phases: list[NativeOraclePhase] = []
     raw: dict[str, Any] | None = None
     try:
-        with native_producer_operation(
-            source_context,
-            run_id=specification["run_id"],
-            deadline=specification["deadline_monotonic"],
-            scope=specification["scope"],
-            directory=root / specification["directory"],
+        with _worker_execution_entry(
+            "producer-entry",
+            native_producer_operation(
+                source_context,
+                run_id=specification["run_id"],
+                deadline=specification["deadline_monotonic"],
+                scope=specification["scope"],
+                directory=root / specification["directory"],
+            ),
         ) as producer:
             from infrastructure.reporting.native_mermaid_runtime_selection import (
                 readmit_source_mermaid_selection,
                 source_mermaid_runtime_operation,
             )
 
-            runtime_directory = root / specification["directory"] / "mermaid-worker-runtime"
-            create_private_native_directory(root, runtime_directory)
-            runtime = readmit_source_mermaid_selection(
-                specification["source_inputs"]["mermaid_runtime"],
-                mermaid_selection,
-                source_context,
-                deadline=specification["deadline_monotonic"],
-                directory=runtime_directory,
-                env=native_environment(root, Path(sys.executable), runtime_directory),
-            )
+            with _worker_execution_phase("mermaid-readmission"):
+                runtime_directory = root / specification["directory"] / "mermaid-worker-runtime"
+                create_private_native_directory(root, runtime_directory)
+                runtime = readmit_source_mermaid_selection(
+                    specification["source_inputs"]["mermaid_runtime"],
+                    mermaid_selection,
+                    source_context,
+                    deadline=specification["deadline_monotonic"],
+                    directory=runtime_directory,
+                    env=native_environment(root, Path(sys.executable), runtime_directory),
+                )
             with (
-                source_mermaid_runtime_operation(
-                    runtime,
-                    source=source_context,
-                    deadline=specification["deadline_monotonic"],
+                _worker_execution_entry(
+                    "mermaid-runtime-entry",
+                    source_mermaid_runtime_operation(
+                        runtime,
+                        source=source_context,
+                        deadline=specification["deadline_monotonic"],
+                    ),
                 ),
-                full_worker_pdfium_execution(
-                    pdfium_provider,
-                    directory=root / specification["directory"] / "pdfium-worker-runtime",
-                    deadline=specification["deadline_monotonic"],
+                _worker_execution_entry(
+                    "pdfium-execution-entry",
+                    full_worker_pdfium_execution(
+                        pdfium_provider,
+                        directory=root / specification["directory"] / "pdfium-worker-runtime",
+                        deadline=specification["deadline_monotonic"],
+                    ),
                 ) as pdfium_execution,
             ):
-                raw = _run_native_worker(
-                    root,
-                    specification,
-                    source_context=source_context,
-                    mermaid_runtime=runtime,
-                    pdfium_runtime=pdfium_execution.runtime,
-                    office_font_files=office_font_files,
-                    decoded_pixel_budget=decoded_pixel_budget,
-                    oracle_phases=oracle_phases,
-                )
+                with _worker_execution_phase("worker-body"):
+                    raw = _run_native_worker(
+                        root,
+                        specification,
+                        source_context=source_context,
+                        mermaid_runtime=runtime,
+                        pdfium_runtime=pdfium_execution.runtime,
+                        office_font_files=office_font_files,
+                        decoded_pixel_budget=decoded_pixel_budget,
+                        oracle_phases=oracle_phases,
+                    )
             if pdfium_execution.completed_binding is None:
                 raise ValueError("full native PDFium actual namespace/Code/image closure did not complete")
             raw["pdfium_runtime"] = pdfium_execution.completed_binding
@@ -588,8 +617,7 @@ def run_native_scope_worker(
                 "decoded_pixels": decoded_pixel_budget.decoded_pixels,
             }
             try:
-                if raw["stage_children"] != list(producer.stage_children):
-                    raise ValueError("native completed stage bindings changed after graph reconstruction")
+                _verify_native_stage_prefix(raw, producer)
                 producer.verify(
                     SnapshotReader(root, native_producer_operation=producer),
                     run_id=specification["run_id"],
@@ -599,10 +627,7 @@ def run_native_scope_worker(
                 raw["status"] = "blocked"
                 if raw["execution_exit_code"] == 0:
                     raw["execution_exit_code"] = 75
-                raw["diagnostic"] = (
-                    str(raw.get("diagnostic", ""))
-                    + f"; actual native producer final Source/SDK custody refused: {error}"
-                )
+                _record_native_closing_failure(raw, f"actual native producer final Source/SDK custody refused: {error}")
             if raw["status"] == "pass" and raw["execution_exit_code"] == 0:
                 if len(oracle_phases) != 1:
                     raise ValueError("Original native dispatch requires its one actual completed phase")
@@ -629,5 +654,5 @@ def run_native_scope_worker(
             else 1
         )
         raw["closing_custody_refused"] = str(error)
-        raw["diagnostic"] = str(raw.get("diagnostic", "")) + f"; native post-return closing custody refused: {error}"
+        _record_native_closing_failure(raw, f"native post-return closing custody refused: {error}")
         return raw

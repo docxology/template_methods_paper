@@ -16,7 +16,12 @@ from importlib.metadata import distributions
 from pathlib import Path
 from collections.abc import Callable, Mapping
 
-from infrastructure.core.pipeline.fingerprint_files import anchored_parent, digest_file, open_directory
+from infrastructure.core.pipeline.fingerprint_files import (
+    anchored_parent,
+    declared_lean_runtime_roots,
+    digest_file,
+    open_directory,
+)
 
 SOURCE_EXCLUSIONS = frozenset(
     {
@@ -78,28 +83,35 @@ def tree_records(
     if output_tree and output_root is None:
         output_root = lexical_path if path.is_dir() else lexical_path.parent
 
-    def included(child: Path) -> bool:
-        if child.name in excluded_names or child.absolute() in excluded_roots:
-            return False
-        if source:
-            relative = child.absolute().relative_to(lexical_path)
-            if (
-                child.name == "__pycache__"
-                or child.suffix in {".pyc", ".pyo"}
-                or (len(relative.parts) == 1 and child.name in _ROOT_SOURCE_CONTROLS)
-                or (len(relative.parts) == 2 and relative.parts[0] == "src" and child.name.endswith(".egg-info"))
-            ):
-                return False
-        if output_tree:
-            from infrastructure.core.pipeline.artifacts._inventory import _is_ignored_output_relative
-
-            assert output_root is not None
-            if _is_ignored_output_relative(child.absolute().relative_to(output_root)):
-                return False
-        return True
+    excluded_paths = frozenset(str(path.absolute()) for path in excluded_roots)
 
     def names(descriptor: int, current: Path) -> tuple[str, ...]:
-        return tuple(name for name in sorted(os.listdir(descriptor)) if included(current / name))
+        # Both censuses still inspect the actual held directory. Name-only
+        # filters avoid constructing Path objects for every candidate twice.
+        root_child = current == lexical_path
+        source_child = current.name == "src" and current.parent == lexical_path
+        parent_prefix = str(current) + ("" if str(current).endswith(os.sep) else os.sep)
+
+        def included(name: str) -> bool:
+            if name in excluded_names or parent_prefix + name in excluded_paths:
+                return False
+            if source:
+                if (
+                    name in {".git", ".DS_Store", "__pycache__"}
+                    or (name.endswith((".pyc", ".pyo")) and Path(name).suffix in {".pyc", ".pyo"})
+                    or (root_child and name in _ROOT_SOURCE_CONTROLS)
+                    or (source_child and name.endswith(".egg-info"))
+                ):
+                    return False
+            if output_tree:
+                from infrastructure.core.pipeline.artifacts._inventory import _is_ignored_output_relative
+
+                assert output_root is not None
+                if _is_ignored_output_relative((current / name).relative_to(output_root)):
+                    return False
+            return True
+
+        return tuple(name for name in sorted(os.listdir(descriptor)) if included(name))
 
     def visit(current: Path, relative: str, parent: int, name: str) -> None:
         if path_admission is not None:
@@ -190,6 +202,7 @@ def source_content_fingerprint(repo_root: Path, project_dir: Path, *, definition
     if definition_path is not None:
         roots.append(definition_path)
     excluded = (project_dir / "output").absolute()
+    runtime_roots = frozenset({excluded}) | declared_lean_runtime_roots(project_dir)
     reusable = {path: rows for path, rows in observed.items() if not excluded.is_relative_to(path)}
     paths = tuple(roots)
     base = Path(os.path.commonpath([str(path.absolute().parent) for path in paths]))
@@ -199,11 +212,21 @@ def source_content_fingerprint(repo_root: Path, project_dir: Path, *, definition
                 str(path.absolute().relative_to(base)),
                 reusable[path.absolute()]
                 if path.absolute() in reusable
-                else tree_records(path, source=True, excluded_roots=frozenset({excluded})),
+                else tree_records(path, source=True, excluded_roots=runtime_roots),
             )
             for path in sorted(set(paths), key=lambda item: item.as_posix())
         ]
     )
+
+
+def _distribution_identity(paths: list[str]) -> list[tuple[str, str | None]]:
+    # Distribution.version itself reads metadata again. Keep one fresh metadata
+    # observation per actual distribution, including PKG-INFO fallback semantics.
+    packages = []
+    for distribution in distributions(path=paths):
+        metadata = distribution.metadata
+        packages.append((str(metadata.get("Name", "")), metadata.get("Version")))
+    return sorted(packages)
 
 
 def source_fingerprint_components(
@@ -214,10 +237,7 @@ def source_fingerprint_components(
     python_identity = {
         "version": sys.version,
         "implementation": sys.implementation.name,
-        "packages": sorted(
-            (str(dist.metadata.get("Name", "")), dist.version)
-            for dist in distributions(path=sorted({sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}))
-        ),
+        "packages": _distribution_identity(sorted({sysconfig.get_path("purelib"), sysconfig.get_path("platlib")})),
     }
     return {
         "source": content,
@@ -264,7 +284,16 @@ def tool_reuse_refusal(repo_root: Path, project_dir: Path) -> str | None:
 
 _LOADED_IMPLEMENTATION_ROOT = Path(__file__).resolve().parents[2]
 _LOADED_IMPLEMENTATION_PATHS = (_LOADED_IMPLEMENTATION_ROOT, _LOADED_IMPLEMENTATION_ROOT.parent / "scripts")
-_LOADED_IMPLEMENTATION_DIGEST = paths_digest(_LOADED_IMPLEMENTATION_PATHS, source=True)
+_LOADED_IMPLEMENTATION_BASE = Path(os.path.commonpath([str(path.parent) for path in _LOADED_IMPLEMENTATION_PATHS]))
+# Original rows explain a refusal. Only a new complete census can authorize a
+# current boundary; these rows never substitute for that fresh observation.
+_LOADED_IMPLEMENTATION_ROWS = {path: tree_records(path, source=True) for path in _LOADED_IMPLEMENTATION_PATHS}
+_LOADED_IMPLEMENTATION_DIGEST = canonical_digest(
+    [
+        (str(path.relative_to(_LOADED_IMPLEMENTATION_BASE)), rows)
+        for path, rows in sorted(_LOADED_IMPLEMENTATION_ROWS.items())
+    ]
+)
 
 
 def _observe_loaded_implementation() -> dict[Path, tuple[tuple[str, str, str], ...]]:
@@ -284,7 +313,21 @@ def _observe_loaded_implementation() -> dict[Path, tuple[tuple[str, str, str], .
         ]
     )
     if digest != _LOADED_IMPLEMENTATION_DIGEST:
-        raise ValueError("Loaded infrastructure changed after import; restart the worker before resolving a new plan")
+        original = {
+            f"{path.name}/{relative}": (kind, value)
+            for path, rows in _LOADED_IMPLEMENTATION_ROWS.items()
+            for relative, kind, value in rows
+        }
+        current = {
+            f"{path.name}/{relative}": (kind, value)
+            for path, rows in observed.items()
+            for relative, kind, value in rows
+        }
+        changed = sorted(name for name in original.keys() | current.keys() if original.get(name) != current.get(name))
+        raise ValueError(
+            "Loaded infrastructure changed after import; restart the worker before resolving a new plan; "
+            f"changed implementation members: {changed[:8]}"
+        )
     return observed
 
 

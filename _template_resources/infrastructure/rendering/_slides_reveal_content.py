@@ -7,6 +7,7 @@ import re
 from collections.abc import Mapping
 
 from infrastructure.core.exceptions import RenderingError
+from infrastructure.rendering._html_attributes import set_html_attribute
 from infrastructure.rendering._web_postprocess import (
     MATHJAX_URL,
     _MATHJAX_CONFIG_SCRIPT,
@@ -76,7 +77,10 @@ _VISIBLE_LABEL_SUFFIX_RE = re.compile(
 _RAW_TEX_REFERENCE_RE = re.compile(
     r"\\(?:ref|eqref|autoref|cref|Cref|pageref|nameref|subref)\{[^{}]+\}",
 )
-_SCRIPT_OR_STYLE_RE = re.compile(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)\b[^>]*>", flags=re.IGNORECASE | re.DOTALL)
+_SCRIPT_OR_STYLE_RE = re.compile(
+    r"<(?:script|style)\b[^>]*>.*?</(?:script|style)\b[^>]*>",
+    flags=re.IGNORECASE | re.DOTALL,
+)
 _CODE_OR_PRE_RE = re.compile(
     r"<(?P<tag>pre|code)\b[^>]*>.*?</(?P=tag)>",
     flags=re.IGNORECASE | re.DOTALL,
@@ -127,10 +131,10 @@ _STANDALONE_REVEAL_MATH_PLUGIN_RE = re.compile(
 
 
 def activate_hardened_reveal_mathjax(content: str) -> str:
-    """Replace Pandoc's legacy RevealMath2 loader with the shared SRI path.
+    """Replace Pandoc's RevealMath2 loader with the shared SRI path.
 
-    Pandoc's Reveal template activates the legacy ``RevealMath`` alias, whose
-    plugin appends a MathJax-2 ``?config=...`` query even when given the
+    Pandoc's Reveal template activates ``RevealMath``, whose plugin
+    appends a MathJax-2 ``?config=...`` query even when given the
     project's MathJax-4 URL. Accessible mode keeps Pandoc's MathJax-formatted
     ``\\[...\\]`` output but loads the pinned shared runtime directly with the
     same SRI/configuration boundary used by the canonical HTML manuscript.
@@ -140,7 +144,7 @@ def activate_hardened_reveal_mathjax(content: str) -> str:
         return content
     # Pandoc indents plugin tags on otherwise empty physical lines.  Consume
     # the whole line before the general inline replacement so the removed
-    # legacy loader cannot leave a whitespace-only line in committed decks.
+    # upstream loader cannot leave a whitespace-only line in committed decks.
     content = _STANDALONE_REVEAL_MATH_PLUGIN_RE.sub("", content)
     content = _ANY_REVEAL_MATH_PLUGIN_RE.sub("", content)
     content = _REVEAL_MATH_PLUGIN_ENTRY_RE.sub("", content)
@@ -155,24 +159,11 @@ def activate_hardened_reveal_mathjax(content: str) -> str:
     return content
 
 
-def _set_attribute(tag: str, name: str, value: str) -> str:
-    """Set one escaped HTML attribute without changing unrelated attributes."""
-
-    escaped = html.escape(value, quote=True)
-    pattern = re.compile(
-        rf"(?<!\S){re.escape(name)}\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)",
-        flags=re.IGNORECASE,
-    )
-    if pattern.search(tag):
-        return pattern.sub(lambda _match: f'{name}="{escaped}"', tag, count=1)
-    return tag[:-1].rstrip() + f' {name}="{escaped}">' if tag.endswith(">") else tag
-
-
 def promote_display_math_labels(content: str) -> str:
     """Attach source equation labels to their display spans instead of printing them."""
 
     def _replace(match: re.Match[str]) -> str:
-        opening = _set_attribute(match.group("open"), "id", match.group("label"))
+        opening = set_html_attribute(match.group("open"), "id", match.group("label"))
         return f"{opening}{match.group('body')}</span>"
 
     return _DISPLAY_MATH_LABEL_RE.sub(_replace, content)
@@ -420,12 +411,12 @@ def reveal_reference_and_math_issues(content: str) -> tuple[str, ...]:
         and canonical_config_count == 1
         and config_precedes_loader
     )
-    legacy_reveal_math = (
+    competing_reveal_math = (
         _ANY_REVEAL_MATH_PLUGIN_RE.search(content) is not None
         or _REVEAL_MATH_INITIALIZER_RE.search(content) is not None
         or _REVEAL_MATH_CONFIG_RE.search(content) is not None
     )
-    executable_math_backend = direct_hardened_mathjax and not legacy_reveal_math
+    executable_math_backend = direct_hardened_mathjax and not competing_reveal_math
     if MATHJAX_URL in content:
         if len(direct_loaders) != 1:
             issues.append("Reveal deck must contain exactly one pinned MathJax loader")
@@ -437,8 +428,8 @@ def reveal_reference_and_math_issues(content: str) -> tuple[str, ...]:
             or not config_precedes_loader
         ):
             issues.append("Reveal deck must contain one canonical MathJax configuration before its loader")
-    if legacy_reveal_math:
-        issues.append("Reveal deck retains a competing legacy RevealMath loader or configuration")
+    if competing_reveal_math:
+        issues.append("Reveal deck retains a competing RevealMath loader or configuration")
 
     display_spans = list(_DISPLAY_MATH_RE.finditer(visible))
     for match in display_spans:

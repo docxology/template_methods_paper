@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from infrastructure.reporting.native_source_provider_bootstrap import (
     NATIVE_CAPTURE_MODULE,
     NATIVE_CONTROLLER_MODULE,
     NATIVE_READER_MODULE,
+    NATIVE_PREFLIGHT_MODULE,
     format_selected_sdk_native_bootstrap,
 )
 from infrastructure.reporting.native_tool_process import run_native_tool_process
@@ -108,6 +110,59 @@ class NativeInstalledInvocationFailure(RuntimeError):
         super().__init__("actual cold installed invocation refused or failed")
         self.result = result
 
+    def __str__(self) -> str:
+        """Name the actual refusing result instead of an opaque category.
+
+        Structured fields are rendered first. When the result carries no
+        diagnostics, the child's final exception line is reported instead: that
+        is where a real refusal states its reason. Only one bounded line is
+        rendered, never the raw streams, since those can carry paths and
+        project content.
+        """
+        base = super().__str__()
+        result = self.result
+        if not isinstance(result, dict):
+            return base
+        observed: list[str] = []
+        if "accepted" in result:
+            observed.append(f"accepted={result['accepted']!r}")
+        if "original_exit_code" in result:
+            observed.append(f"original_exit_code={result['original_exit_code']!r}")
+        if result.get("timed_out") is True:
+            observed.append("timed_out=True")
+        if not self._render_diagnostics(result, observed):
+            self._render_child_error(result, observed)
+        return base if not observed else base + ": " + ", ".join(observed)
+
+    @staticmethod
+    def _render_diagnostics(result: dict[str, Any], observed: list[str]) -> bool:
+        """Render retained structured diagnostics; report whether any existed."""
+        diagnostics = result.get("diagnostics")
+        if not isinstance(diagnostics, list):
+            return False
+        detail = "; ".join(item for item in diagnostics if isinstance(item, str))
+        if not detail:
+            return False
+        observed.append(f"diagnostics={detail[:400]}")
+        return True
+
+    @staticmethod
+    def _render_child_error(result: dict[str, Any], observed: list[str]) -> None:
+        """Report the child's final exception line, which carries the reason."""
+        stderr = result.get("stderr")
+        if not isinstance(stderr, str):
+            return
+        lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+        if not lines:
+            return
+        last = lines[-1]
+        if not _EXCEPTION_LINE.match(last):
+            return
+        observed.append(f"child_error={last[:300]}")
+
+
+_EXCEPTION_LINE = re.compile(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Failure)|SystemExit)\b")
+
 
 def launch_prepared_native(
     prepared: NativePreparedRuntime,
@@ -121,7 +176,7 @@ def launch_prepared_native(
     environment: dict[str, str],
 ) -> dict[str, Any]:
     """Run exactly the Source-owned original controller or independent reader."""
-    if role not in (NATIVE_CONTROLLER_MODULE, NATIVE_READER_MODULE):
+    if role not in (NATIVE_CONTROLLER_MODULE, NATIVE_READER_MODULE, NATIVE_PREFLIGHT_MODULE):
         raise ValueError("prepared launch permits only the exact controller or independent-reader role")
     prepared.verify()
     if source_file_bytes(implementation) != raw:
@@ -136,7 +191,12 @@ def launch_prepared_native(
     }
     provider_sources.update(pdfium_sources)
     roots = tuple(dict.fromkeys((*roots, *pdfium_roots)))
-    closure = prepared.evidence / ("controller-code" if role == NATIVE_CONTROLLER_MODULE else "reader-code")
+    role_name = {
+        NATIVE_CONTROLLER_MODULE: "controller",
+        NATIVE_READER_MODULE: "reader",
+        NATIVE_PREFLIGHT_MODULE: "preflight",
+    }[role]
+    closure = prepared.evidence / f"{role_name}-code"
     closure.mkdir(mode=0o700)
     identity = closure.stat().st_dev, closure.stat().st_ino
     hook = source_file_bytes(prepared.sdk_package_root / "core/bytecode_audit.py")
@@ -151,16 +211,42 @@ def launch_prepared_native(
         prepared.deadline,
         required_worker_module=role,
     )
-    result = run_native_tool_process(
-        prepared.evidence,
-        str(prepared.python),
-        ["-I", "-c", body, *arguments],
-        cwd=prepared.current_root,
-        env=environment,
-        deadline=prepared.deadline,
-        purpose="actual-native-controller" if role == NATIVE_CONTROLLER_MODULE else "actual-native-reader",
-        preserve_nominated_launcher=True,
-    )
+    if role == NATIVE_READER_MODULE:
+        from infrastructure.reporting._native_hosted_launch import fixed_prepared_reader_launch
+
+        with fixed_prepared_reader_launch(
+            prepared,
+            implementation,
+            raw,
+            roots=roots,
+            closure=closure,
+            body=body,
+            arguments=arguments,
+            environment=environment,
+        ) as hosted_route:
+            result = run_native_tool_process(
+                prepared.evidence,
+                str(prepared.python),
+                ["-I", "-c", body, *arguments],
+                cwd=prepared.current_root,
+                env=environment,
+                deadline=prepared.deadline,
+                purpose="actual-native-reader",
+                preserve_nominated_launcher=True,
+            )
+            if result["accepted"] is True and result["original_exit_code"] == 0:
+                hosted_route.validate_result(result)
+    else:
+        result = run_native_tool_process(
+            prepared.evidence,
+            str(prepared.python),
+            ["-I", "-c", body, *arguments],
+            cwd=prepared.current_root,
+            env=environment,
+            deadline=prepared.deadline,
+            purpose=f"actual-native-{role_name}",
+            preserve_nominated_launcher=True,
+        )
     # A native refusal/nonzero remains the real observed result. A retention
     # failure can block OS0, but can never convert an original failure to OS0.
     if result["accepted"] is not True or result["original_exit_code"] != 0:
