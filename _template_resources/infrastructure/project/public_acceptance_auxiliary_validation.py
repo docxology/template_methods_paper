@@ -8,105 +8,89 @@ import json
 from pathlib import Path
 from typing import Any
 
+from infrastructure.project.public_acceptance_auxiliary_supervision import (
+    PROCESS_SCHEMA,
+    _CENSUS_DIAGNOSTIC_ENUMS,
+    _CENSUS_DIAGNOSTIC_INTS,
+    complete_auxiliary_cleanup,
+    complete_auxiliary_observation,
+)
+
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
 
 
-def validate_sandbox_transfer(details: dict[str, Any], reader: SnapshotReader) -> None:
-    """Bind genuine official/API upload facts to independently admitted Root bytes."""
+from infrastructure.project.public_acceptance_auxiliary_transfer_validation import (
+    validate_sandbox_transfer as validate_sandbox_transfer,
+)
 
-    def bound(binding: Any) -> Any:
-        if not isinstance(binding, dict) or set(binding) != {"path", "sha256"}:
-            raise ValueError("sandbox transfer needs exact artifact bindings")
-        snapshot = reader.read(binding["path"])
-        if snapshot.sha256 != binding["sha256"]:
-            raise ValueError("sandbox transfer artifact changed")
-        return snapshot
 
-    raw = bound(details.get("transfer_artifact")).json_object()
-    if raw.get("schema_version") != "template-github-sandbox-transfer-v1":
-        raise ValueError("unsupported actual sandbox transfer schema")
-    repository, run_id, revision = raw.get("repository"), raw.get("run_id"), raw.get("source_commit")
-    if (
-        not isinstance(repository, str)
-        or re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) is None
-        or not isinstance(run_id, str)
-        or re.fullmatch(r"[1-9][0-9]*", run_id) is None
-        or not isinstance(revision, str)
-        or re.fullmatch(r"[0-9a-f]{40}", revision) is None
-    ):
-        raise ValueError("sandbox transfer omitted exact source/repository/run custody")
-    outputs = raw.get("upload_outputs", {})
-    artifact_id = outputs.get("artifact-id")
-    digest = outputs.get("artifact-digest")
-    if (
-        not isinstance(artifact_id, str)
-        or re.fullmatch(r"[1-9][0-9]*", artifact_id) is None
-        or not isinstance(digest, str)
-        or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-        or outputs.get("artifact-url")
-        != f"https://github.com/{repository}/actions/runs/{run_id}/artifacts/{artifact_id}"
-    ):
-        raise ValueError("official uploaded artifact identity is invalid")
-    if bound(raw.get("upload_outputs_artifact")).json_object() != outputs:
-        raise ValueError("official upload outputs differ from retained original bytes")
-    checkout = bound(raw.get("checkout_process")).json_object()
-    command = checkout.get("command", [])
-    if (
-        len(command) != 3
-        or command[1:] != ["rev-parse", "HEAD"]
-        or checkout.get("exit_code") != 0
-        or checkout.get("timed_out") is not False
-        or checkout.get("output_limit_exceeded") is not False
-        or checkout.get("executable_sha256_before") != checkout.get("executable_sha256_after")
-        or bound(checkout.get("streams", {}).get("stdout")).content.decode().strip() != revision
-    ):
-        raise ValueError("sandbox transfer lacks the actual matching checkout revision observation")
-    bound(checkout.get("streams", {}).get("stderr"))
-    observed = {}
-    for label, endpoint in (
-        ("artifact", f"repos/{repository}/actions/artifacts/{artifact_id}"),
-        ("repository", f"repos/{repository}"),
-    ):
-        observation = raw.get("api_observations", {}).get(label, {})
-        process = bound(observation.get("process")).json_object()
-        command = process.get("command")
-        if (
-            not isinstance(command, list)
-            or len(command) != 5
-            or command[1:] != ["api", "--hostname", "github.com", endpoint]
-            or process.get("exit_code") != 0
-            or process.get("timed_out") is not False
-            or process.get("output_limit_exceeded") is not False
-            or process.get("executable_sha256_before") != process.get("executable_sha256_after")
+def _supervision_diagnostic(process: dict[str, Any]) -> str:
+    """Bound refusal facts without rendering arbitrary retained process DATA."""
+    observed: dict[str, Any] = {"schema_matches": process.get("schema_version") == PROCESS_SCHEMA}
+    for key in ("accepted", "timed_out", "output_limit_exceeded"):
+        value = process.get(key)
+        observed[key] = value if type(value) is bool else "invalid"
+    for key in ("pid", "exit_code"):
+        value = process.get(key)
+        observed[key] = value if value is None or type(value) is int and -(2**31) <= value < 2**31 else "invalid"
+    cleanup = process.get("cleanup")
+    if not isinstance(cleanup, dict):
+        observed["cleanup"] = "invalid"
+    else:
+        facts: dict[str, Any] = {}
+        for key in (
+            "guardian_armed",
+            "guardian_finished",
+            "root_reaped",
+            "final_census_succeeded",
+            "deadline_exceeded",
+            "verified",
         ):
-            raise ValueError("sandbox transfer lacks actual bounded scoped GitHub API observations")
-        data = json.loads(bound(process.get("streams", {}).get("stdout")).content)
-        if data != observation.get("data"):
-            raise ValueError("sandbox transfer summary differs from exact actual API response bytes")
-        bound(process.get("streams", {}).get("stderr"))
-        observed[label] = data
-    metadata, repo = observed["artifact"], observed["repository"]
-    workflow = metadata.get("workflow_run", {})
-    if (
-        metadata.get("id") != int(artifact_id)
-        or metadata.get("name") != "root-candidate-export"
-        or metadata.get("expired") is not False
-        or metadata.get("digest") != "sha256:" + digest
-        or workflow.get("id") != int(run_id)
-        or workflow.get("head_sha") != revision
-        or repo.get("full_name") != repository
-        or workflow.get("repository_id") != repo.get("id")
-        or workflow.get("head_repository_id") != repo.get("id")
-    ):
-        raise ValueError("sandbox artifact is not the actual same-repository/run/source upload")
-    export, retrieved = bound(raw.get("export_artifact")), bound(raw.get("retrieved_artifact"))
-    if (
-        export.sha256 != retrieved.sha256
-        or reader.validated_exports.get("root") != export.sha256
-        or details.get("export_artifact") != raw.get("export_artifact")
-        or details.get("retrieved_artifact") != raw.get("retrieved_artifact")
-    ):
-        raise ValueError("sandbox retrieval differs from independently validated Root source export")
+            value = cleanup.get(key)
+            facts[key] = value if type(value) is bool else "invalid"
+        for key in ("final_token_sweep_matched_pids", "final_census_matched_pids", "diagnostics"):
+            value = cleanup.get(key)
+            facts[key + "_count"] = len(value) if type(value) is list else "invalid"
+        for key in ("guardian_pid", "guardian_exit_code"):
+            value = cleanup.get(key)
+            facts[key] = value if value is None or type(value) is int and -(2**31) <= value < 2**31 else "invalid"
+        for label in ("guardian_error", "final_census_error"):
+            error = cleanup.get(label)
+            if not isinstance(error, dict):
+                continue
+            allowed = {
+                "OSError",
+                "PermissionError",
+                "FileNotFoundError",
+                "ProcessLookupError",
+                "RuntimeError",
+                "ValueError",
+                "TimeoutError",
+                "TimeoutExpired",
+                "SubprocessError",
+                "CalledProcessError",
+                "GuardianCustodyError",
+            }
+            for key in ("type", "cause"):
+                value = error.get(key)
+                facts[label + "_" + key] = value if type(value) is str and value in allowed else "unknown"
+            value = error.get("errno")
+            facts[label + "_errno"] = value if type(value) is int and 0 <= value <= 4095 else None
+            procfs = error.get("procfs")
+            if label == "final_census_error" and isinstance(procfs, dict):
+                safe_procfs: dict[str, Any] = {
+                    key: value
+                    for key, lower, upper in _CENSUS_DIAGNOSTIC_INTS
+                    if type(value := procfs.get(key)) is int and lower <= value <= upper
+                }
+                safe_procfs.update(
+                    (key, value)
+                    for key, allowed in _CENSUS_DIAGNOSTIC_ENUMS
+                    if type(value := procfs.get(key)) is str and value in allowed
+                )
+                facts[label + "_procfs"] = safe_procfs
+        observed["cleanup"] = facts
+    return json.dumps(observed, sort_keys=True)[:2048]
 
 
 def validate_auxiliary_process(gate: str, fingerprint: str, details: dict[str, Any], reader: SnapshotReader) -> None:
@@ -129,9 +113,15 @@ def validate_auxiliary_process(gate: str, fingerprint: str, details: dict[str, A
     spec_binding = process.get("spec_artifact")
     spec = artifact(spec_binding).json_object()
     original_spec = str(Path(producer_root) / spec_binding["path"])
+    if not complete_auxiliary_observation(process):
+        # Keep the original refusal actionable after its producer was deleted.
+        # Commands, environment values and process streams stay in bound DATA.
+        raise ValueError(
+            "auxiliary process does not establish actual complete source-bound execution: supervision "
+            + _supervision_diagnostic(process)
+        )
     if (
-        process.get("schema_version") != "template-auxiliary-process-v2"
-        or process.get("gate") != gate
+        process.get("gate") != gate
         or any(process.get(key) != fingerprint for key in ("source_fingerprint", "source_before", "source_after"))
         or process.get("cwd") != producer_root
         or type(process.get("exit_code")) is not int
@@ -139,9 +129,7 @@ def validate_auxiliary_process(gate: str, fingerprint: str, details: dict[str, A
         or process.get("timed_out") is not False
         or process.get("output_limit_exceeded") is not False
         or not isinstance(command, list)
-        or len(command) != 5
-        or command[1:4] != ["-m", "infrastructure.project.public_acceptance_auxiliary_worker", "--spec"]
-        or command[4] != original_spec
+        or not command
         or command[0] != process.get("selected_interpreter")
         or spec.get("gate") != gate
         or spec.get("raw_path") != details.get("raw_artifact", {}).get("path")
@@ -154,6 +142,15 @@ def validate_auxiliary_process(gate: str, fingerprint: str, details: dict[str, A
         or raw["exit_code"] != 0
     ):
         raise ValueError("auxiliary process does not establish actual complete source-bound execution")
+    from infrastructure.project.public_acceptance_auxiliary_bootstrap import WORKER, validate_audited_auxiliary_command
+
+    validate_audited_auxiliary_command(
+        reader,
+        process,
+        module=WORKER,
+        arguments=("--spec", original_spec),
+        execution_relative=str(Path(spec_binding["path"]).parent / "execution"),
+    )
     digest = process.get("executable_sha256")
     if (
         not isinstance(digest, str)
@@ -162,7 +159,7 @@ def validate_auxiliary_process(gate: str, fingerprint: str, details: dict[str, A
         or process.get("executable_sha256_after") != digest
         or raw.get("runtime", {}).get("executable") != command[0]
         or raw.get("runtime", {}).get("implementation") != "CPython"
-        or not str(raw.get("runtime", {}).get("python_version", "")).startswith(("3.12.", "3.13.", "3.14."))
+        or not str(raw.get("runtime", {}).get("python_version", "")).startswith(("3.14.", "3.15."))
     ):
         raise ValueError("auxiliary original runtime/executable observations are incomplete or changed")
     extra = {"command", "process_artifact", "raw_artifact", "negative_controls", "execution_exit_code"}
@@ -195,22 +192,56 @@ def validate_auxiliary_process(gate: str, fingerprint: str, details: dict[str, A
         raise ValueError("macOS auxiliary checks did not execute on Darwin")
     if gate == "root:macos:rendering":
         from infrastructure.reporting.native_print_witness_validation import validate_print_witness
+        from infrastructure.project.auxiliary_print_hosted import AuxiliaryPrintHostedContext
+        from infrastructure.reporting.native_auxiliary_print_custody import AuxiliaryPrintReaderOperation
+
+        print_reader = reader
+        from infrastructure.project.auxiliary_matrix_hosted import AuxiliaryMatrixHostedContext
+
+        if type(reader.hosted_origin) in (AuxiliaryPrintHostedContext, AuxiliaryMatrixHostedContext):
+            print_deadline = reader.operation_deadline
+            if print_deadline is None and reader.native_operation is not None:
+                print_deadline = reader.native_operation.deadline
+            if print_deadline is None:
+                raise ValueError("hosted auxiliary print requires its already-live finite reader deadline")
+            print_reader = SnapshotReader(
+                reader.root,
+                hosted_origin=reader.hosted_origin,
+                native_operation=reader.native_operation,
+                native_control_operation=AuxiliaryPrintReaderOperation(
+                    reader.hosted_origin.print_original, reader.root, print_deadline
+                ),
+                operation_deadline=print_deadline,
+            )
 
         validate_print_witness(
-            observed.get("print_witness_artifact"), reader, expected_pid=raw["pid"], expected_runtime=raw["runtime"]
+            observed.get("print_witness_artifact"),
+            print_reader,
+            expected_pid=raw["pid"],
+            expected_runtime=raw["runtime"],
+            deadline=print_reader.operation_deadline,
         )
+        if not print_reader.unchanged():
+            raise ValueError("auxiliary print replay bytes changed before closing")
+        for path, snapshot in print_reader.snapshots.items():
+            previous = reader.snapshots.get(path)
+            if previous is not None and previous != snapshot:
+                raise ValueError("auxiliary print replay disagrees with the aggregate snapshot")
+            reader.snapshots[path] = snapshot
     if gate == "root:macos:process":
         descendant = observed.get("descendant_process", {})
         if (
             observed.get("assertions", {}).get("descendant_cleanup") is not True
             or descendant.get("timed_out") is not True
+            or descendant.get("accepted") is not False
             or type(descendant.get("exit_code")) is not int
             or descendant["exit_code"] >= 0
+            or not complete_auxiliary_cleanup(descendant)
         ):
             raise ValueError("macOS process acceptance omitted real descendant timeout/cleanup")
     for control in details.get("negative_controls", []):
         negative = artifact(control.get("artifact")).json_object()
-        if negative.get("schema_version") != "template-auxiliary-process-v2":
+        if negative.get("schema_version") != PROCESS_SCHEMA:
             # Native formal controls are exact records inside the already-bound native execution.
             native_controls = artifact(details.get("native_artifact")).json_object().get("checks", [])
             if not any(
@@ -226,14 +257,7 @@ def validate_auxiliary_process(gate: str, fingerprint: str, details: dict[str, A
             or negative.get("source_fingerprint") != fingerprint
             or negative.get("cwd") != producer_root
             or negative.get("producer_root") != producer_root
-            or negative.get("command")
-            != [
-                command[0],
-                "-m",
-                "infrastructure.project.public_acceptance_auxiliary_worker",
-                "--spec",
-                str(Path(producer_root) / negative["spec_artifact"]["path"]),
-            ]
+            or negative.get("selected_interpreter") != command[0]
             or specification.get("gate") != gate
             or specification.get("negative") is not True
             or specification.get("raw_path") != negative["raw_artifact"]["path"]
@@ -241,6 +265,7 @@ def validate_auxiliary_process(gate: str, fingerprint: str, details: dict[str, A
             or facts.get("gate") != gate
             or facts.get("status") != "negative-control"
             or facts.get("exit_code") != 23
+            or not complete_auxiliary_observation(negative)
             or negative.get("exit_code") != 23
             or negative.get("timed_out") is not False
             or negative.get("output_limit_exceeded") is not False
@@ -248,17 +273,29 @@ def validate_auxiliary_process(gate: str, fingerprint: str, details: dict[str, A
             or negative.get("executable_sha256_after") != digest
         ):
             raise ValueError("auxiliary negative control differs from actual same-worker failing checker")
+        validate_audited_auxiliary_command(
+            reader,
+            negative,
+            module=WORKER,
+            arguments=("--spec", str(Path(producer_root) / negative["spec_artifact"]["path"])),
+            execution_relative=str(Path(negative["spec_artifact"]["path"]).parent / "negative-execution"),
+        )
         for stream in negative.get("streams", {}).values():
             artifact(stream)
-    if gate.endswith(":pipeline") and details.get("pipeline_schema"):
-        from infrastructure.project.public_acceptance_auxiliary_pipeline import validate_portable_pipeline
+    grouped_literature = "literature_group" in spec or "literature_role" in details or "literature_origin" in spec
+    if grouped_literature:
+        from infrastructure.project.public_acceptance_literature_group import validate_group_process
 
-        validate_portable_pipeline(gate.removesuffix(":pipeline"), details, reader)
+        validate_group_process(gate, fingerprint, details, reader, process, spec)
     if details.get("native_artifact"):
         native = artifact(details["native_artifact"]).json_object()
-        if native.get("status") != "passed":
-            raise ValueError("actual native producer failed")
         schema = native.get("schema_version")
+        if native.get("status") != "passed" and not (
+            grouped_literature
+            and schema == "template/literature-unpaid-acceptance/1"
+            and native.get("status") == "blocked"
+        ):
+            raise ValueError("actual native producer failed")
         if schema == "template-auxiliary-source-domain-v1":
             from infrastructure.project.public_acceptance_auxiliary_domains import validate_domain
 

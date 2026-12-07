@@ -22,6 +22,7 @@ from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
 from infrastructure.reporting.readiness_receipts import public_source_paths
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
 from infrastructure.project.public_acceptance_evidence import evidence_directory
+from infrastructure.rendering._slides_participation import is_beamer_manuscript_section, skips_beamer
 from infrastructure.rendering.manuscript_discovery import discover_manuscript_files
 from infrastructure.transmission.transmission_bookends import is_transmission_bookend
 from infrastructure.validation.output.render_formats import render_config_manuscript_dir
@@ -148,7 +149,11 @@ def native_environment(root: Path, interpreter: Path, directory: Path) -> dict[s
     from infrastructure.core.execution_boundary import build_bounded_env
     from infrastructure.project.public_acceptance_evidence import cell_environment
 
-    env = build_bounded_env(cell_environment(interpreter, directory, repo_root=root))
+    selected = cell_environment(interpreter, directory, repo_root=root)
+    # The cold mirror deliberately has no inferred .venv. This actual selected
+    # launcher owns Root setup as well as its downstream core stages.
+    selected["TEMPLATE_ROOT_PYTHON"] = str(interpreter)
+    env = build_bounded_env(selected)
     for key in tuple(env):
         if key in SOURCE_RENDER_ENV_NAMES or key.startswith("SLIDES_"):
             env.pop(key)
@@ -373,10 +378,10 @@ def native_artifact_contract(
             effective = _mapping(reader, (manuscript / "config.yaml").relative_to(root).as_posix())
             profile = effective.get("render", {}).get("slides", {}).get("profile", "archive")
             for source in consumed:
-                if source.suffix != ".md" or is_transmission_bookend(source):
+                if not is_beamer_manuscript_section(source):
                     continue
                 text = reader.read(source.relative_to(root).as_posix()).content.decode()
-                if "<!-- render:skip-beamer -->" in text:
+                if skips_beamer(text):
                     continue
                 add(
                     f"section:{source.relative_to(manuscript).as_posix()}:slides",
@@ -457,52 +462,3 @@ def native_artifact_contract(
 def contract_digest(rows: tuple[NativeArtifact, ...]) -> str:
     """Hash ordered independently compiled artifact obligations."""
     return canonical_digest([asdict(row) for row in rows])
-
-
-def unsupported_native_controls(scope: str, formats: tuple[str, ...]) -> list[dict[str, str]]:
-    """Keep absent native/visual oracles explicit even after structural success."""
-    blockers = []
-    controls = {
-        "pdf": (
-            "pdf-visual-source-parity",
-            "source-content/layout parity and visual negative controls are not implemented",
-        ),
-        "html": (
-            "browser-layout",
-            "fresh browser DOM/reflow/asset and source-content parity controls are not implemented",
-        ),
-        "docx": (
-            "native-docx-layout",
-            "native DOCX viewing/conversion and source-content/layout parity controls are not implemented",
-        ),
-        "epub": (
-            "native-epub-reader",
-            "EPUBCheck/reader execution and source-content/layout parity controls are not implemented",
-        ),
-        "slides": (
-            "projection-visual-oracle",
-            "all-deck projection typography, clipping, and visual negative controls are not implemented",
-        ),
-    }
-    for kind in formats:
-        if kind in controls:
-            tool, reason = controls[kind]
-            blockers.append({"tool": tool, "reason": reason})
-    extra = {
-        "templates/template_pitch_deck": (
-            "pitch-native-parity",
-            "all three PDF/PPTX pairs need actual native layout, citation/QR-target and content-parity controls",
-        ),
-        "templates/template_newspaper": (
-            "newspaper-print-oracle",
-            "configured editions need independent print geometry, font, content separation and raster controls",
-        ),
-        "templates/template_storybook": (
-            "storybook-print-oracle",
-            "all pages need print-scale visual and localized text/background pixel negative controls",
-        ),
-    }
-    if scope in extra:
-        tool, reason = extra[scope]
-        blockers.append({"tool": tool, "reason": reason})
-    return blockers

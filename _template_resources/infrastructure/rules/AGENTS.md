@@ -64,18 +64,18 @@ rule_path = resolve_rule_root(Path("."), "templates/template_project_rules")
 ```python
 @dataclass
 class RuleInfo:
-    name: str              # Directory name
-    path: Path             # Absolute path
-    rule_type: str         # "type" field from rules.yaml, or "project"
-    has_soft: bool         # Has soft/ directory (markdown guidelines)
-    has_strong: bool       # Has strong/ directory (yaml/json formal specs)
-    metadata: dict         # Raw rules.yaml content
-    program: str           # Parent program dir ("" for standalone)
+    name: str  # Directory name
+    path: Path  # Absolute path
+    rule_type: str  # "type" field from rules.yaml, or "project"
+    has_soft: bool  # Has soft/ directory (markdown guidelines)
+    has_strong: bool  # Has strong/ directory (yaml/json formal specs)
+    metadata: dict  # Raw rules.yaml content
+    program: str  # Parent program dir ("" for standalone)
 
     @property
     def qualified_name(self) -> str: ...  # "name" or "program/name"
     @property
-    def is_valid(self) -> bool: ...        # True iff has_soft or has_strong
+    def is_valid(self) -> bool: ...  # True iff has_soft or has_strong
 ```
 
 ### `validation.py` (re-exported from `infrastructure.rules`)
@@ -114,12 +114,17 @@ is_valid, message = validate_rule_structure(Path("rules/my_rule"))
 - `LIFECYCLE_LINK_DIRS: dict[str, str]` — `{"working": "rules/working", "archive": "rules/archive"}`.
 - `PROTECTED_NAMES: frozenset[str]` — bare exemplar names; syncer never touches.
 - `ENV_VAR = "TEMPLATE_RULES_ROOT"`, `SKIP_ENV_VAR = "TEMPLATE_SKIP_RULE_LINK_SYNC"`.
+- The command itself is not written here: `_build_parser`/`main` delegate to `infrastructure.core.sidecar_linking.build_link_sync_parser`/`run_link_sync_cli`, which own the shared flag contract and delta printing for all four resource trees.
 
 ```python
 @dataclass
 class LinkSyncResult:
-    created: list[str]; updated: list[str]; removed: list[str]; skipped: list[str]
+    created: list[str]
+    updated: list[str]
+    removed: list[str]
+    skipped: list[str]
     private_root: Path | None
+
     @property
     def changed(self) -> bool: ...
     def summary(self) -> str: ...
@@ -140,12 +145,12 @@ A valid rule must have both items below; `validate_rule_structure` rejects
 A directory missing any required member is rejected by `validate_rule_structure`.
 `validate_rule_structure` fails closed: a directory without `rules.yaml`, or missing one of the required fields below, does not validate.
 an invalid layout by returning `(False, ...)` — validation fails on any
-directory missing the `rules.yaml` manifest or lacking both `soft/` and
-`strong/`:
+directory missing the `rules.yaml` manifest or lacking both `<rule>/soft/` and
+`<rule>/strong/`:
 - `rules.yaml` — manifest (required by `validate_rule_structure`)
 - At least one of:
-  - `soft/` — markdown guideline files (prompt-style prose)
-  - `strong/` — yaml or json formal constraint files
+  - `<rule>/soft/` — markdown guideline files (prompt-style prose)
+  - `<rule>/strong/` — yaml or json formal constraint files
 
 Optional: `scripts/`, `tests/`, `examples/`
 

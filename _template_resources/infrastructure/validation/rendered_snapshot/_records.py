@@ -13,6 +13,7 @@ from pathlib import Path
 
 from infrastructure.core.pipeline.artifacts import compute_sha256
 from infrastructure.core.project_paths import resolve_source_manuscript_dir
+from infrastructure.validation.rendered_snapshot._inputs import declared_generated_manuscript_inputs
 from infrastructure.validation.rendered_snapshot._scan import (
     CACHE_PARTS,
     FileRecord,
@@ -26,6 +27,12 @@ from infrastructure.validation.rendered_snapshot._scan import (
 )
 
 _IMPLEMENTATION_ROOTS = ("infrastructure", "scripts")
+# Package documentation cannot change rendered output; every other tracked file
+# under the implementation roots (runtime prompt markdown, Mermaid adapters, LaTeX
+# fragments and C sources included) binds the stage closure.
+# Package documentation carries no rendered behavior; every other tracked file
+# participates, including runtime prose assets such as prompt markdown.
+_STAGE_DOCUMENTATION_NAMES = frozenset({"AGENTS.md", "README.md", "DESIGN.md"})
 
 
 def _fingerprint(records: Iterable[FileRecord]) -> Fingerprint:
@@ -40,6 +47,13 @@ def _fingerprint(records: Iterable[FileRecord]) -> Fingerprint:
 
 
 def _stage_records(repo_root: Path) -> list[FileRecord]:
+    """Hash the stage implementation under the two implementation roots.
+
+    Package documentation (`AGENTS.md`, `README.md`, `DESIGN.md`) is excluded
+    because it cannot change rendered output, so editing one must not invalidate
+    25 proofs. Every other tracked file participates, including runtime prose
+    assets and other non-Python resources.
+    """
     records: list[FileRecord] = []
     for relative in _IMPLEMENTATION_ROOTS:
         stage_root = repo_root / relative
@@ -51,7 +65,11 @@ def _stage_records(repo_root: Path) -> list[FileRecord]:
                 excluded_parts=CACHE_PARTS,
             )
         )
-    cached = cached_records(records, repo_root)
+    cached = [
+        record
+        for record in cached_records(records, repo_root)
+        if Path(record.key).name not in _STAGE_DOCUMENTATION_NAMES
+    ]
     if not cached:
         raise RenderedSnapshotError("STAGE_SOURCE_MISSING", "no cached stage implementation files found")
     return cached
@@ -118,6 +136,10 @@ def _project_records(
             config.append(FileRecord(f"@root/{relative}", path))
     source = cached_records(source, repo_root, require_worktrees=external_project)
     config = cached_records(config, repo_root, require_worktrees=external_project)
+    if declared_generated_manuscript_inputs(project_root) is not None:
+        # This is a declared rendering configuration, not tracked authored
+        # Source. Bind its bytes even when Git ignores the generated tree.
+        config.append(FileRecord("output/manuscript/config.yaml", project_root / "output/manuscript/config.yaml"))
     if not source:
         raise RenderedSnapshotError("PROJECT_SOURCE_MISSING", "no cached project source files found")
     if not config:

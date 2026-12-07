@@ -1,14 +1,15 @@
 # A Domain Language for Specifying Controlled Methods — agent guide
 
-Register this standalone checkout as a working project for the shared renderer. Public exemplar roster:
-[`projects/AGENTS.md`](https://github.com/docxology/template/blob/main/projects/AGENTS.md#permanent-canonical-exemplars).
+**This is a public canonical exemplar** under `projects/templates/` in the monorepo,
+also byte-copied to a standalone repository. Public exemplar roster:
+[monorepo `projects/AGENTS.md`](https://github.com/docxology/template/blob/main/projects/AGENTS.md#permanent-canonical-exemplars).
 Publication DOI layout:
-[`docs/guides/zenodo-doi-strategy.md`](https://github.com/docxology/template/blob/main/docs/guides/zenodo-doi-strategy.md).
+[Zenodo DOI strategy](https://github.com/docxology/template/blob/main/docs/guides/zenodo-doi-strategy.md).
 Manuscript semantics:
-[`docs/guides/manuscript-semantics.md`](https://github.com/docxology/template/blob/main/docs/guides/manuscript-semantics.md).
+[shared guide](https://github.com/docxology/template/blob/main/docs/guides/manuscript-semantics.md).
 
 Decision memory and verifier hardening follow
-[`docs/rules/memory_and_decision_records.md`](https://github.com/docxology/template/blob/main/docs/rules/memory_and_decision_records.md):
+[monorepo `docs/rules/memory_and_decision_records.md`](https://github.com/docxology/template/blob/main/docs/rules/memory_and_decision_records.md):
 use nearby `WHY:` comments only for surprising local choices, keep volatile
 counts generated, and add negative controls for verifier-like gates.
 
@@ -25,24 +26,20 @@ procedure.
 
 | Surface | Rule |
 | --- | --- |
-| `src/template_methods_paper/methods_dsl/` (domain) | Pure model, validation, and compiler. Export writers accept explicit paths. `_logging.py` is the declared `infrastructure` import exception. |
-| `scripts/` | Thin orchestrators select output paths, call the library and writers, and plot results. |
-| Live counts | Link [`docs/_generated/COUNTS.md`](https://github.com/docxology/template/blob/main/docs/_generated/COUNTS.md); **do not** hardcode measured test totals or coverage % |
+| `src/template_methods_paper/methods_dsl/` (domain) | Pure dataclasses and functions — **no** plotting, no file I/O, **no** `infrastructure` imports except the one sanctioned exception (`_logging.py`) |
+| `scripts/` | Thin orchestrators; call domain APIs and the declared platform SDK for figure provenance, API documentation, and manuscript injection; the only place matplotlib + file writes live |
+| Live counts | Link [monorepo generated counts](https://github.com/docxology/template/blob/main/docs/_generated/COUNTS.md); **do not** hardcode measured test totals or coverage % |
 
-This checkout declares its import boundary in
-[`docs/manuscript/layer_contract.yaml`](docs/manuscript/layer_contract.yaml).
-Template's `check_project_src_infrastructure_boundary` checks imports.
-Run from the Template checkout, `scripts/audit/check_template_drift.py --strict`
-checks its bundled `templates/template_methods_paper` exemplar as part of the
-Template audit. Use this checkout's contract and project tests for standalone
-changes.
+The boundary is enforced by `check_project_src_infrastructure_boundary` via
+`scripts/audit/check_template_drift.py --strict` and
+[`manuscript/layer_contract.yaml`](manuscript/layer_contract.yaml).
 
 ## Configuration as the source of truth
 
-`docs/manuscript/config.yaml` is the configuration single source of truth for
+`manuscript/config.yaml` is the configuration single source of truth for
 paper title, authors, keywords, version, and publication metadata; it is
 mirrored by a sanitized
-[`docs/manuscript/config.yaml.example`](docs/manuscript/config.yaml.example) with the
+[`manuscript/config.yaml.example`](manuscript/config.yaml.example) with the
 same top-level sections. The controlled vocabulary (units, step kinds,
 targets, gate order) is declared in code
 (`src/template_methods_paper/methods_dsl/units.py`, `vocabulary.py`, `validation.py`), not
@@ -67,12 +64,26 @@ readers without driving it.
   `output/`, emits its deterministic figure registry, and prints output paths
   for manifest collection.
 
-## Build and verification
+## Run via the template monorepo
 
-Use the [quickstart](docs/quickstart.md) for the locked standalone package,
-native coverage gate, analysis scripts, and pinned renderer registration.
-The [render guide](docs/rendering_pipeline.md) records the Stage 03 and 04
-commands and artifact locations.
+```bash
+# From the repository root — run the methods analysis pipeline (thin orchestrator)
+uv run python projects/templates/template_methods_paper/scripts/methods_analysis.py
+# Writes output/data/*, output/reports/*, output/figures/step_counts.png,
+# and output/figures/figure_registry.json
+```
+
+## Testing
+
+```bash
+# Run project tests with the 90% coverage gate (configuration source of truth: pyproject.toml)
+uv run pytest projects/templates/template_methods_paper/tests \
+    --cov=projects/templates/template_methods_paper/src --cov-fail-under=90
+```
+
+Live test count and achieved coverage:
+[monorepo generated counts](https://github.com/docxology/template/blob/main/docs/_generated/COUNTS.md) — do not
+copy the numbers here.
 
 ## Advisory research overlays (validation inputs, not autonomous agents)
 
@@ -103,8 +114,8 @@ quick reference commands, and pitfalls.
 
 ## See Also
 
-- [Root projects AGENTS.md](https://github.com/docxology/template/blob/main/projects/AGENTS.md#permanent-canonical-exemplars) — public exemplar roster.
-- [Publishing guide](https://github.com/docxology/template/blob/main/docs/guides/publishing-guide.md) · [Zenodo DOI strategy](https://github.com/docxology/template/blob/main/docs/guides/zenodo-doi-strategy.md).
-- [`docs/manuscript/SYNTAX.md`](docs/manuscript/SYNTAX.md) — Pandoc citation/cross-reference syntax.
-- [Installed package guide](src/template_methods_paper/AGENTS.md) and [Methods DSL API](src/template_methods_paper/methods_dsl/AGENTS.md).
-- [Maintenance backlog](docs/backlog.md) — template-status gaps and improvement ladder.
+- [Monorepo projects AGENTS.md](https://github.com/docxology/template/blob/main/projects/AGENTS.md#permanent-canonical-exemplars) — public exemplar roster.
+- [Monorepo publishing guide](https://github.com/docxology/template/blob/main/docs/guides/publishing-guide.md) · [Zenodo DOI strategy](https://github.com/docxology/template/blob/main/docs/guides/zenodo-doi-strategy.md).
+- [`manuscript/SYNTAX.md`](manuscript/SYNTAX.md) — Pandoc citation/cross-reference syntax.
+- [`src/AGENTS.md`](src/template_methods_paper/AGENTS.md) / [`src/methods_dsl/AGENTS.md`](src/template_methods_paper/methods_dsl/AGENTS.md) — DSL library API reference.
+- [`TODO.md`](TODO.md) — template-status gaps and improvement ladder.

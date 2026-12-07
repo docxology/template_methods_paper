@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass, field
+import os
 from pathlib import Path
 from typing import Literal
 
+from infrastructure.core.pipeline.fingerprint_files import (
+    anchored_parent,
+    declared_lean_runtime_roots,
+    digest_file,
+    digest_path,
+    open_directory,
+)
 from infrastructure.core.pipeline.fingerprints import canonical_digest, paths_digest, tree_records
-from infrastructure.core.files.secure_write import read_bytes_confined
 from infrastructure.core.pipeline.artifacts._inventory import collect_stable_output_inventory
 from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
-from infrastructure.reporting.release_readiness_snapshot import PUBLIC_ROOT_FILES, SnapshotReader
+from infrastructure.reporting.release_readiness_snapshot import (
+    PUBLIC_ROOT_FILES,
+    PUBLIC_AGENT_FILES,
+    PUBLIC_AGENT_DIRECTORIES,
+    SnapshotReader,
+)
 
 SCHEMA_VERSION = "template-release-readiness-receipt-v2"
 _READINESS_SOURCE_METADATA_NAMES = frozenset({".DS_Store", ".git"})
@@ -70,6 +81,7 @@ def _project_runtime_roots(root: Path) -> frozenset[Path]:
         root / name
         for name in ("output", ".hypothesis", ".coverage", ".coverage.project", "coverage_project.json", "htmlcov")
     }
+    roots.update(declared_lean_runtime_roots(root))
     roots.update(path for path in (root / "src").glob("*.egg-info"))
     return frozenset(path.absolute() for path in roots)
 
@@ -85,13 +97,73 @@ def deliverable_identity(repo_root: Path, project: str, *, path_admission: Calla
     if path_admission is not None:
         for path in inventory.files:
             path_admission(path)
+    return _deliverable_fingerprint(repo_root, root, inventory.files)
+
+
+@dataclass
+class _DeliverableNode:
+    files: list[tuple[Path, str]] = field(default_factory=list)
+    children: dict[str, _DeliverableNode] = field(default_factory=dict)
+
+
+def _walk_deliverable_node(
+    descriptor: int,
+    node: _DeliverableNode,
+    digests: dict[Path, str],
+) -> None:
+    for abs_path, name in node.files:
+        observed = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+        digests[abs_path] = digest_file(abs_path, descriptor, name, observed, max_bytes=64 * 1024 * 1024)
+    for child_name, child in node.children.items():
+        with open_directory(descriptor, child_name) as child_fd:
+            _walk_deliverable_node(child_fd, child, digests)
+
+
+def _deliverable_fingerprint(repo_root: Path, root: Path, files: tuple[Path, ...]) -> str:
+    """Hash the exact files from a fresh stable-output census."""
+    if not files:
+        return canonical_digest([])
+    if os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
+        repo_abs = repo_root.absolute()
+        root_abs = root.absolute()
+        if ".." in repo_abs.parts:
+            raise ValueError("Fingerprint confinement root cannot contain parent traversal")
+        try:
+            rel_root = root_abs.relative_to(repo_abs)
+        except ValueError as exc:
+            raise ValueError("Fingerprint target escapes confinement root") from exc
+        if not rel_root.parts or ".." in rel_root.parts:
+            raise ValueError("Fingerprint target must name a confined file")
+        tree = _DeliverableNode()
+        for path in files:
+            abs_path = path.absolute()
+            try:
+                rel = abs_path.relative_to(root_abs)
+            except ValueError as exc:
+                raise ValueError("Fingerprint target escapes confinement root") from exc
+            if not rel.parts or ".." in rel.parts:
+                raise ValueError("Fingerprint target must name a confined file")
+            node = tree
+            for part in rel.parts[:-1]:
+                child = node.children.get(part)
+                if child is None:
+                    child = _DeliverableNode()
+                    node.children[part] = child
+                node = child
+            node.files.append((abs_path, rel.parts[-1]))
+        digests: dict[Path, str] = {}
+        with anchored_parent(root_abs / ".deliverable-fingerprint-witness") as root_fd:
+            if root_fd is None:
+                raise FileNotFoundError(root_abs)
+            _walk_deliverable_node(root_fd, tree, digests)
+        return canonical_digest([(path.relative_to(root).as_posix(), digests[path.absolute()]) for path in files])
     return canonical_digest(
         [
             (
                 path.relative_to(root).as_posix(),
-                hashlib.sha256(read_bytes_confined(repo_root, path, max_bytes=64 * 1024 * 1024)).hexdigest(),
+                digest_path(repo_root, path, max_bytes=64 * 1024 * 1024),
             )
-            for path in inventory.files
+            for path in files
         ]
     )
 
@@ -101,9 +173,12 @@ def _public_roots(repo_root: Path) -> tuple[tuple[Path, ...], frozenset[Path]]:
     projects = [repo_root / "projects" / name for name in PUBLIC_PROJECT_NAMES]
     roots.extend(projects)
     roots.extend(
-        repo_root / name for name in ("fonds/templates", "rules/templates", "tools/templates", ".agents/skills")
+        repo_root / name
+        for name in ("fonds/templates", "rules/templates", "tools/templates", *sorted(PUBLIC_AGENT_DIRECTORIES))
     )
-    roots.extend(repo_root / name for name in sorted(PUBLIC_ROOT_FILES) if (repo_root / name).is_file())
+    roots.extend(
+        repo_root / name for name in sorted(PUBLIC_ROOT_FILES | PUBLIC_AGENT_FILES) if (repo_root / name).is_file()
+    )
     excluded = {path for project in projects for path in _project_runtime_roots(project)}
     excluded.update(
         repo_root / "infrastructure/steganography/kmyth" / relative
@@ -157,19 +232,30 @@ def public_resource_source_paths(repo_root: Path, dependency: str) -> tuple[Path
     )
 
 
-def source_fingerprint(repo_root: Path, *, path_admission: Callable[[Path], None] | None = None) -> str:
-    """Bind public source and stable deliverables; never traverse private mirrors."""
-    repo_root = repo_root.resolve()
+def _public_source_trees(
+    repo_root: Path, *, path_admission: Callable[[Path], None] | None = None
+) -> Iterator[tuple[str, tuple[tuple[str, str, str], ...]]]:
+    """Observe each public root once in the established paths_digest ordering."""
     roots, excluded = _public_roots(repo_root)
-    return canonical_digest(
-        {
-            "sources": paths_digest(
-                roots,
+    for root in sorted(set(roots), key=lambda path: path.as_posix()):
+        yield (
+            str(root.relative_to(repo_root)),
+            tree_records(
+                root,
                 source=True,
                 excluded_roots=excluded,
                 excluded_names=_READINESS_SOURCE_METADATA_NAMES,
                 path_admission=path_admission,
             ),
+        )
+
+
+def source_fingerprint(repo_root: Path, *, path_admission: Callable[[Path], None] | None = None) -> str:
+    """Bind public source and stable deliverables; never traverse private mirrors."""
+    repo_root = repo_root.resolve()
+    return canonical_digest(
+        {
+            "sources": canonical_digest(tuple(_public_source_trees(repo_root, path_admission=path_admission))),
             "deliverables": {
                 name: deliverable_identity(repo_root, name, path_admission=path_admission)
                 for name in PUBLIC_PROJECT_NAMES

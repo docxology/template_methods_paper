@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import stat
 import sys
 import types
@@ -31,6 +32,7 @@ from infrastructure.core.implementation_custody import (
     source_file_bytes,
     verify_implementation_custody,
 )
+from infrastructure.project.public_acceptance_scope import RuntimeScope
 from infrastructure.project.public_reference_git import remaining
 from infrastructure.reporting.native_source_external_admission import (
     NativeSourceContext,
@@ -44,6 +46,7 @@ OFFICE_CONTROL_WORKER_MODULE = "infrastructure.reporting.native_office_diagram_c
 MERMAID_SOURCE_WORKER_MODULE = "infrastructure.reporting.native_mermaid_all_source_worker"
 NATIVE_CONTROLLER_MODULE = "infrastructure.reporting.native_format_acceptance"
 NATIVE_READER_MODULE = "infrastructure.reporting.native_hosted_reader"
+NATIVE_PREFLIGHT_MODULE = "infrastructure.reporting.native_installed_preflight"
 NATIVE_CAPTURE_MODULE = "infrastructure.reporting.native_installed_custody_capture"
 PRINT_CONTROL_WORKER_MODULE = "infrastructure.reporting.native_print_artifact_controls"
 SLIDE_CONTROL_WORKER_MODULE = "infrastructure.reporting.native_slide_controls"
@@ -63,6 +66,7 @@ def _worker_module(value: str) -> str:
         MERMAID_SOURCE_WORKER_MODULE,
         NATIVE_CONTROLLER_MODULE,
         NATIVE_READER_MODULE,
+        NATIVE_PREFLIGHT_MODULE,
         NATIVE_CAPTURE_MODULE,
         PRINT_CONTROL_WORKER_MODULE,
         SLIDE_CONTROL_WORKER_MODULE,
@@ -300,6 +304,33 @@ def retain_selected_sdk_execution_closure(
         raise
 
 
+def format_selected_sdk_native_script(python: str, body: str) -> bytes:
+    """Exec the bound launcher without OS shebang path-length or splitting limits.
+
+    The shell replaces itself, preserving the actual Pandoc child PID. This
+    standard shell/Python header is also valid when the paired dispatcher
+    executes the already digest-checked Python body directly.
+    """
+    if not isinstance(python, str) or not Path(python).is_absolute() or "\0" in python:
+        raise ValueError("native script requires its absolute admitted Python launcher")
+    return ("#!/bin/sh\n'''exec' " + shlex.quote(python) + " -I \"$0\" \"$@\"\n' '''\n" + body).encode()
+
+
+def native_project_audit_roots(
+    current_root: Path, scope: str, *, original_root: Path | None = None
+) -> tuple[Path, ...]:
+    """Project the selected suite's exact Python roots without reopening the original."""
+    selected = RuntimeScope(current_root, scope)
+    if selected.name == "root":
+        raise ValueError("native project audit requires one canonical exemplar")
+    roots = selected.python_roots()
+    if any(path.is_symlink() or not path.is_file() for path in roots[3:]):
+        raise ValueError("native project audit requires exact root Python files")
+    if original_root is None:
+        return roots
+    return tuple(original_root / path.relative_to(selected.root) for path in roots)
+
+
 def format_selected_sdk_native_bootstrap(
     hook_bytes: bytes,
     sdk_package_root: Path,
@@ -311,21 +342,24 @@ def format_selected_sdk_native_bootstrap(
     deadline: float,
     *,
     required_worker_module: str = NATIVE_WORKER_MODULE,
+    project_audit_roots: tuple[Path, ...] = (),
 ) -> str:
     """Pure original command reconstruction from separately admitted hook bytes.
 
-    provider_audit_roots must come from genuine existing runtime-provider
-    admission. Audit coverage itself grants no provider/source authority.
+    Project audit roots come from the selected suite's owned Source paths.
+    Existing runtime-provider admission remains a separate caller obligation.
+    Audit coverage itself grants no provider/source authority.
     Original producer paths are labels here; current readers admit separately.
     """
     _worker_module(required_worker_module)
     worker_keyword = (
         "" if required_worker_module == NATIVE_WORKER_MODULE else f",required_worker_module={required_worker_module!r}"
     )
+    audit_roots = (*provider_audit_roots, *project_audit_roots)
     audit = _format_bytecode_audit_bootstrap(
         hook_bytes,
         sdk_package_root / "core/bytecode_audit.py",
-        (sdk_package_root, *provider_audit_roots),
+        (sdk_package_root, *audit_roots),
         None,
     )
     package_root = str(sdk_package_root)
@@ -399,7 +433,7 @@ def format_selected_sdk_native_bootstrap(
         "retain_selected_sdk_execution_closure\n"
         "   retain_selected_sdk_execution_closure(\n"
         f"    _audit_scope,_audit_bytes,Path({package_root!r}),"
-        f"tuple(Path(root) for root in {tuple(str(root) for root in provider_audit_roots)!r}),\n"
+        f"tuple(Path(root) for root in {tuple(str(root) for root in audit_roots)!r}),\n"
         f"    Path({str(implementation_binding_path)!r}),{externally_bound_implementation_sha256!r},\n"
         f"    Path({str(closure_directory)!r}),{closure_directory_identity!r},"
         f"outcome,deadline={deadline!r}{worker_keyword})\n"
@@ -408,6 +442,10 @@ def format_selected_sdk_native_bootstrap(
         "   sys.stderr.write('selected SDK execution closure retention failed: '"
         "+type(retention_error).__name__+'\\n')\n"
     )
+    if required_worker_module == NATIVE_WORKER_MODULE:
+        from infrastructure.reporting.native_worker_startup_diagnostics import wrap_native_worker_startup
+
+        return wrap_native_worker_startup(body, sdk_package_root, deadline)
     return body
 
 
@@ -416,6 +454,7 @@ def selected_sdk_native_command(
     context: NativeSourceContext,
     worker_arguments: tuple[str, ...],
     *,
+    scope: str,
     provider_audit_roots: tuple[Path, ...],
     implementation_binding_path: Path,
     audit_closure_directory: Path,
@@ -428,61 +467,57 @@ def selected_sdk_native_command(
     not invent those bindings, launch a process or extend its deadline.
     """
     remaining(deadline)
-    context.verify_correspondence(
+    with context._correspondence_guard(
         context.reference,
         context.bindings.current_root,
         context.current_source_reader,
         deadline,
-    )
-    expected = json_object_from_bytes(context.bindings.expected_implementation_bytes)
-    runtime = expected.get("runtime_environment")
-    if (
-        not interpreter.is_absolute()
-        or not isinstance(runtime, dict)
-        or str(interpreter.resolve(strict=True)) != runtime.get("python_executable")
     ):
-        raise ValueError("native launcher differs from the externally admitted actual SDK runtime")
-    sdk_root = context.bindings.selected_sdk_package_root
-    relative = implementation_binding_path.relative_to(context.bindings.current_root).as_posix()
-    held = context.current_source_reader.read(relative)
-    if held.content != context.bindings.expected_implementation_bytes:
-        raise ValueError("native implementation input differs from externally admitted actual SDK bytes")
-    closure_relative = audit_closure_directory.relative_to(context.bindings.current_root).as_posix()
-    if not audit_closure_directory.is_relative_to(context.bindings.current_root / "output/readiness"):
-        raise ValueError("native SDK closure destination is outside the supervisor runtime evidence plane")
-    context.current_source_reader.public_path(closure_relative + "/.closure-directory-policy")
-    metadata = audit_closure_directory.lstat()
-    if not stat.S_ISDIR(metadata.st_mode) or any(audit_closure_directory.iterdir()):
-        raise ValueError("native SDK closure destination must be the supervisor's fresh real directory")
-    closure_identity = metadata.st_dev, metadata.st_ino
-    hook = source_file_bytes(sdk_root / "core/bytecode_audit.py")
-    files = expected.get("files")
-    if (
-        not isinstance(files, dict)
-        or files.get("infrastructure/core/bytecode_audit.py") != hashlib.sha256(hook).hexdigest()
-    ):
-        raise ValueError("native SDK audit hook differs from its independently admitted implementation")
-    command = (
-        str(interpreter.absolute()),
-        "-I",
-        "-c",
-        format_selected_sdk_native_bootstrap(
-            hook,
-            sdk_root,
-            provider_audit_roots,
-            implementation_binding_path,
-            held.sha256,
-            audit_closure_directory,
-            closure_identity,
-            deadline,
-        ),
-        *worker_arguments,
-    )
-    context.verify_correspondence(
-        context.reference,
-        context.bindings.current_root,
-        context.current_source_reader,
-        deadline,
-    )
+        expected = json_object_from_bytes(context.bindings.expected_implementation_bytes)
+        runtime = expected.get("runtime_environment")
+        if (
+            not interpreter.is_absolute()
+            or not isinstance(runtime, dict)
+            or str(interpreter.absolute()) != runtime.get("python_launcher")
+            or str(interpreter.resolve(strict=True)) != runtime.get("python_executable")
+        ):
+            raise ValueError("native launcher differs from the externally admitted actual SDK runtime")
+        sdk_root = context.bindings.selected_sdk_package_root
+        relative = implementation_binding_path.relative_to(context.bindings.current_root).as_posix()
+        held = context.current_source_reader.read(relative)
+        if held.content != context.bindings.expected_implementation_bytes:
+            raise ValueError("native implementation input differs from externally admitted actual SDK bytes")
+        closure_relative = audit_closure_directory.relative_to(context.bindings.current_root).as_posix()
+        if not audit_closure_directory.is_relative_to(context.bindings.current_root / "output/readiness"):
+            raise ValueError("native SDK closure destination is outside the supervisor runtime evidence plane")
+        context.current_source_reader.public_path(closure_relative + "/.closure-directory-policy")
+        metadata = audit_closure_directory.lstat()
+        if not stat.S_ISDIR(metadata.st_mode) or any(audit_closure_directory.iterdir()):
+            raise ValueError("native SDK closure destination must be the supervisor's fresh real directory")
+        closure_identity = metadata.st_dev, metadata.st_ino
+        hook = source_file_bytes(sdk_root / "core/bytecode_audit.py")
+        files = expected.get("files")
+        if (
+            not isinstance(files, dict)
+            or files.get("infrastructure/core/bytecode_audit.py") != hashlib.sha256(hook).hexdigest()
+        ):
+            raise ValueError("native SDK audit hook differs from its independently admitted implementation")
+        command = (
+            str(interpreter.absolute()),
+            "-I",
+            "-c",
+            format_selected_sdk_native_bootstrap(
+                hook,
+                sdk_root,
+                provider_audit_roots,
+                implementation_binding_path,
+                held.sha256,
+                audit_closure_directory,
+                closure_identity,
+                deadline,
+                project_audit_roots=native_project_audit_roots(context.bindings.current_root, scope),
+            ),
+            *worker_arguments,
+        )
     remaining(deadline)
     return command

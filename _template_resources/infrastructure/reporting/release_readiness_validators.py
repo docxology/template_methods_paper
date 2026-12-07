@@ -16,7 +16,6 @@ from infrastructure.reporting.release_readiness_artifacts import (
     validate_wheel_source,
     validate_source_archive,
 )
-from infrastructure.reporting.release_readiness_pipeline import validate_pipeline
 from infrastructure.reporting.release_readiness_dependencies import validate_runtime_dependencies
 from infrastructure.reporting.release_readiness_snapshot import ArtifactSnapshot, SnapshotReader
 
@@ -98,7 +97,7 @@ def _runtime_probe(requirement: Requirement, details: dict[str, Any], reader: Sn
         or type(raw.get("execution_exit_code")) is not int
         or raw["execution_exit_code"] != 0
         or raw.get("missing") != []
-        or minor not in {"3.12", "3.13", "3.14"}
+        or minor not in {"3.14", "3.15"}
         or (requirement.python_version and minor != requirement.python_version)
         or not isinstance(executable, str)
         or not Path(executable).is_absolute()
@@ -163,10 +162,9 @@ def _formats(requirement: Requirement, details: dict[str, Any], reader: Snapshot
         raise ValueError("full native acceptance needs the actual reader's distinct admitted Current Source inputs")
     if current.terminal_failure_exit() is not None:
         raise ValueError("a genuine Current interruption/timeout ended execution for the remaining format scopes")
-    current.verify(operation.source, set(operation.originals), operation.deadline)
-    if requirement.scope not in current.scope_directories:
-        raise ValueError("Current native acceptance scope is absent from the complete actual selection")
-    provider, runtime, fonts, tools = current.nominees(requirement.scope)
+    provider, runtime, fonts, tools = current.verified_nominees(
+        operation.source, set(operation.originals), requirement.scope, operation.deadline
+    )
     try:
         validate_native_acceptance(
             requirement,
@@ -243,6 +241,16 @@ def _export(requirement: Requirement, details: dict[str, Any], reader: SnapshotR
 
 
 def _live(requirement: Requirement, details: dict[str, Any], reader: SnapshotReader) -> None:
+    if details.get("execution_kind") == "projection":
+        from infrastructure.project.public_acceptance_literature_group import validate_projection_execution
+
+        if details.get("capability") != requirement.capability or details.get("paid") is not False:
+            raise ValueError("literature projection changed its declared unpaid capability")
+        validate_projection_execution(requirement.id, details, reader)
+        _oracles(details, reader)
+        # validate_acceptance still requires this reader's own audited process,
+        # its negative control, and one completely admitted original-only chain.
+        return
     if (
         details.get("capability") != requirement.capability
         or details.get("paid") is not False
@@ -332,7 +340,8 @@ def validate_acceptance(requirement: Requirement, payload: dict[str, Any], reade
     if not isinstance(details, dict) or _integer(details.get("execution_exit_code")) != 0:
         raise ValueError("successful acceptance requires a real zero-exit execution record")
     kind = requirement.kind
-    platform_major = int(requirement.platform_version.split(".", 1)[0])
+    if re.fullmatch(r"(?:4|5)\.\d+\.\d+", requirement.platform_version) is None:
+        raise ValueError("acceptance requires a current platform 4 source contract")
     if kind in {"root-policy", "root-case"}:
         from infrastructure.reporting.release_readiness_root_cases import validate_root_cases
 
@@ -343,13 +352,13 @@ def validate_acceptance(requirement: Requirement, payload: dict[str, Any], reade
         _runtime_probe(requirement, details, reader)
         validate_runtime_dependencies(requirement, details, reader)
     elif kind == "coverage":
+        if requirement.scope == "root" and not isinstance(details.get("root_case_bundle_artifact"), dict):
+            raise ValueError("Root coverage requires its complete case-policy runtime bundle")
         _coverage(requirement, details, reader)
         _runtime_probe(requirement, details, reader)
-        if requirement.scope == "root" and details.get("root_case_bundle_artifact") is not None:
-            from infrastructure.project.public_root_case_admission import declaration
+        if requirement.scope == "root":
             from infrastructure.reporting.release_readiness_root_cases import validate_root_cases
 
-            declaration(reader)  # Schema1 cannot opt into v2 evidence by supplying a new receipt field.
             validate_root_cases(requirement, details, reader)
         else:
             validate_runtime_dependencies(requirement, details, reader)
@@ -360,14 +369,11 @@ def validate_acceptance(requirement: Requirement, payload: dict[str, Any], reade
         if any(details.get(key) != [] for key in ("mermaid", "broken_links", "consistency", "doc_pairs")):
             raise ValueError("documentation lint did not execute every required category successfully")
     elif kind == "pipeline":
-        if platform_major >= 4:
-            from infrastructure.project.public_acceptance_auxiliary_pipeline import SCHEMA, validate_portable_pipeline
+        from infrastructure.project.public_acceptance_auxiliary_pipeline import SCHEMA, validate_portable_pipeline
 
-            if details.get("pipeline_schema") != SCHEMA:
-                raise ValueError("platform 4 pipeline requires complete portable source/process custody")
-            validate_portable_pipeline(requirement.scope, details, reader)
-        else:
-            validate_pipeline(requirement.scope, details, reader.root)
+        if details.get("pipeline_schema") != SCHEMA:
+            raise ValueError("pipeline requires complete portable source/process custody")
+        validate_portable_pipeline(requirement.scope, details, reader)
     elif kind == "formats":
         _formats(requirement, details, reader)
     elif kind in {"domain", "oracle"}:
@@ -381,10 +387,9 @@ def validate_acceptance(requirement: Requirement, payload: dict[str, Any], reade
     elif kind == "publication":
         _publication(requirement, details, reader)
     elif kind == "transfer":
-        if platform_major >= 4 or "transfer_artifact" in details:
-            from infrastructure.project.public_acceptance_auxiliary_validation import validate_sandbox_transfer
+        from infrastructure.project.public_acceptance_auxiliary_validation import validate_sandbox_transfer
 
-            validate_sandbox_transfer(details, reader)
+        validate_sandbox_transfer(details, reader)
         if details.get("destination_kind") != "sandbox" or details.get("remote_verified") is not True:
             raise ValueError("candidate transfer must execute against the authorized sandbox")
         exported = _file(details.get("export_artifact"), reader)
@@ -398,10 +403,9 @@ def validate_acceptance(requirement: Requirement, payload: dict[str, Any], reade
         _oracles(details, reader)
     else:
         raise ValueError("unsupported required acceptance kind")
-    # Platform 4 requires retained actual supervision for every auxiliary
-    # producer. A supplied envelope from any version receives the same checks.
+    # Every auxiliary producer requires retained original supervision.
     auxiliary_kinds = {"docs", "pipeline", "domain", "oracle", "live", "platform", "roster"}
-    if kind in auxiliary_kinds and (platform_major >= 4 or "process_artifact" in details or "raw_artifact" in details):
+    if kind in auxiliary_kinds:
         from infrastructure.project.public_acceptance_auxiliary_validation import validate_auxiliary_process
 
         validate_auxiliary_process(requirement.id, _hash(payload.get("source_fingerprint")), details, reader)

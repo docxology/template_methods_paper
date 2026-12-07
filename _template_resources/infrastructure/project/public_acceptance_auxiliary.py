@@ -5,9 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import platform
-import signal
-import subprocess
 import sys
 import time
 import uuid
@@ -15,23 +12,33 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from infrastructure.project.public_acceptance_evidence import (
-    cell_environment,
     evidence_directory,
     gate_payload,
     read_json,
     write_json,
 )
 from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
+from infrastructure.project.public_acceptance_auxiliary_parallel import (
+    AuxiliaryDeadlineExceeded,
+    AuxiliaryOperation,
+    AuxiliaryProcess,
+    execute_auxiliary_operations,
+)
 from infrastructure.project.public_acceptance_auxiliary_validation import (
-    validate_auxiliary_process,
     validate_sandbox_transfer,
 )
 from infrastructure.reporting.readiness_receipts import SCHEMA_VERSION, source_fingerprint
-from infrastructure.reporting.release_readiness_profile import required_profile
+from infrastructure.reporting.release_readiness_profile import Requirement, required_profile
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
 from infrastructure.reporting.release_readiness_validators import validate_acceptance
 
-PROCESS_SCHEMA = "template-auxiliary-process-v2"
+from infrastructure.project.public_acceptance_auxiliary_supervision import (
+    PROCESS_SCHEMA as PROCESS_SCHEMA,
+    complete_auxiliary_observation,
+    supervise as supervise,
+    supervise_sandbox_transfer_api,
+)
+
 ROOT_GATES = (
     "root:roster",
     "root:docs_lint",
@@ -42,100 +49,218 @@ ROOT_GATES = (
 )
 
 
-def supervise(
-    command: list[str], root: Path, directory: Path, deadline: float, *, environment: dict[str, str] | None = None
-) -> dict[str, Any]:
-    """Retain original exit and bounded raw streams; kill the owned group on timeout."""
-    if environment is not None:
-        from infrastructure.core.secrets import is_secret_env_name
+def _auxiliary_gate_operation(
+    root: Path,
+    requirement: Requirement,
+    index: int,
+    directory: Path,
+    python: Path,
+    deadline: float,
+    fingerprint: str,
+    producer_inputs: dict[str, dict[str, Any]] | None,
+    literature_group: Any = None,
+) -> AuxiliaryOperation:
+    """Prepare and admit one genuine gate entirely on the controller thread."""
+    from infrastructure.project.public_acceptance_literature_group import retain_origin
 
-        if any(is_secret_env_name(key) or key in {"SSH_AUTH_SOCK", "GPG_AGENT_INFO"} for key in environment):
-            raise ValueError("explicit auxiliary child environment contains protected credential names")
-    directory = evidence_directory(root, directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    started = time.monotonic()
-    executable = Path(command[0]).resolve(strict=True)
-    binary_hash = hashlib.sha256(executable.read_bytes()).hexdigest()
-    stdout = directory / "stdout.txt"
-    stderr = directory / "stderr.txt"
-    timeout = False
-    output_limit = False
-    with stdout.open("xb") as out, stderr.open("xb") as err:
-        environment = (
-            cell_environment(Path(command[0]).absolute(), directory, repo_root=root)
-            if environment is None
-            else dict(environment)
+    gate = requirement.id
+    grouped = literature_group is not None and gate in literature_group.gates
+    group_spec = {"literature_group": literature_group.binding} if grouped else {}
+    if grouped and gate != literature_group.gates[0]:
+        if literature_group.origin is None:
+            raise ValueError("literature projection cannot precede its original terminal observation")
+        group_spec["literature_origin"] = literature_group.origin
+    cell = directory / f"{index:03d}"
+    status, details, blockers = "blocked", {}, []
+    if gate == "root:sandbox:transfer":
+        blockers = [
+            {
+                "tool": "authorized remote sandbox",
+                "reason": "select exact provider, sandbox destination and existing authorization; "
+                "independently retrieve the admitted Root export",
+            }
+        ]
+    elif not python.is_file():
+        blockers = [
+            {
+                "tool": "selected installed interpreter",
+                "reason": "explicit executable is unavailable; acquisition is disabled",
+            }
+        ]
+    elif time.monotonic() >= deadline:
+        blockers = [{"tool": "auxiliary deadline", "reason": "whole-run deadline exhausted before child launch"}]
+    else:
+        before = source_fingerprint(root)
+        raw_path = cell / "facts.json"
+        spec = write_json(
+            root,
+            cell / "spec.json",
+            {
+                "gate": gate,
+                "budget": max(1, int(deadline - time.monotonic())),
+                "operation_deadline": deadline,
+                "raw_path": raw_path.relative_to(root).as_posix(),
+                "producer_inputs": (producer_inputs or {}).get(requirement.scope, {}),
+                **group_spec,
+                **(
+                    {
+                        "run_id": uuid.uuid4().hex,
+                        "operation_deadline": deadline,
+                        "parent_pid": __import__("os").getpid(),
+                    }
+                    if gate == "root:macos:rendering"
+                    else {}
+                ),
+            },
         )
-        environment["PYTHONPYCACHEPREFIX"] = str(directory / "bytecode")
-        child = subprocess.Popen(
-            command,
-            cwd=root,
-            env=environment,
-            stdout=out,
-            stderr=err,
-            start_new_session=True,
+        from infrastructure.project.public_acceptance_auxiliary_bootstrap import (
+            WORKER,
+            prepare_audited_auxiliary_command,
         )
-        try:
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(command, 0)
-                if stdout.stat().st_size > 16 * 1024 * 1024 or stderr.stat().st_size > 16 * 1024 * 1024:
-                    output_limit = True
-                    os.killpg(child.pid, signal.SIGKILL)
-                    code = child.wait(timeout=5)
-                    break
-                try:
-                    code = child.wait(timeout=min(0.05, remaining))
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-        except subprocess.TimeoutExpired:
-            timeout = True
-            os.killpg(child.pid, signal.SIGKILL)
-            code = child.wait(timeout=5)
-        finally:
-            # A successful leader is not permission to leave grandchildren.
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            child.wait(timeout=5)
-    import shutil
 
-    # The original fresh cache path is an observed runtime fact, not retained evidence.
-    # Remove only this owned cache after child cleanup, before source inventory scans.
-    shutil.rmtree(directory / "bytecode", ignore_errors=True)
-    artifacts = {}
-    for name, path in (("stdout", stdout), ("stderr", stderr)):
-        if path.stat().st_size > 16 * 1024 * 1024:
-            output_limit = True
-            # Retain the bounded leading bytes and explicitly fail the cell.
-            with path.open("r+b") as stream:
-                stream.truncate(16 * 1024 * 1024)
-        artifacts[name] = {
-            "path": path.relative_to(root).as_posix(),
-            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        command, payload = prepare_audited_auxiliary_command(
+            python, root, WORKER, ("--spec", str(root / spec["path"])), cell / "execution"
+        )
+        print_originals: list[Any] = []
+        process = yield AuxiliaryProcess(command, root, cell / "execution", deadline, payload, print_originals)
+        after = source_fingerprint(root)
+        raw = read_json(root, raw_path) if raw_path.is_file() else {}
+        raw_binding = (
+            {
+                "path": raw_path.relative_to(root).as_posix(),
+                "sha256": hashlib.sha256(raw_path.read_bytes()).hexdigest(),
+            }
+            if raw
+            else None
+        )
+        process.update(
+            gate=gate,
+            source_fingerprint=fingerprint,
+            source_before=before,
+            source_after=after,
+            raw_artifact=raw_binding,
+            spec_artifact=spec,
+        )
+        binding = write_json(root, cell / "process.json", process)
+        details = {
+            **raw.get("details", {}),
+            "command": command,
+            "process_artifact": binding,
+            "raw_artifact": raw_binding,
+            "execution_exit_code": process["exit_code"],
         }
-    if hashlib.sha256(executable.read_bytes()).hexdigest() != binary_hash:
-        raise ValueError("selected executable changed during auxiliary execution")
-    return {
-        "schema_version": PROCESS_SCHEMA,
-        "command": command,
-        "cwd": str(root),
-        "pid": child.pid,
-        "executable": str(executable),
-        "executable_sha256": binary_hash,
-        "executable_sha256_before": binary_hash,
-        "executable_sha256_after": hashlib.sha256(executable.read_bytes()).hexdigest(),
-        "selected_interpreter": command[0],
-        "producer_root": str(root),
-        "host": {"system": platform.system(), "machine": platform.machine()},
-        "exit_code": code,
-        "timed_out": timeout,
-        "output_limit_exceeded": output_limit,
-        "duration_seconds": time.monotonic() - started,
-        "streams": artifacts,
+        status = (
+            "pass"
+            if process["exit_code"] == 0 and raw.get("status") == "pass"
+            else "blocked"
+            if process["exit_code"] == 75
+            else "fail"
+        )
+        if (
+            not complete_auxiliary_observation(process)
+            or process["timed_out"]
+            or process["output_limit_exceeded"]
+            or before != fingerprint
+            or after != fingerprint
+            or raw.get("exit_code") != process["exit_code"]
+        ):
+            status = "fail"
+        if status == "blocked":
+            blockers = [{"tool": gate, "reason": raw.get("diagnostic", "actual auxiliary provider unavailable")}]
+        if status == "fail":
+            details["original_failure"] = {
+                "diagnostic": raw.get("diagnostic", "actual auxiliary child failed before raw facts"),
+                "failure_class": raw.get("failure_class"),
+                "original_pipeline_failure": raw.get("original_pipeline_failure"),
+                "original_exit_code": process["exit_code"],
+                "timed_out": process["timed_out"],
+            }
+        if (
+            status == "pass"
+            and requirement.kind in {"docs", "oracle", "platform", "domain", "live"}
+            and not details.get("negative_controls")
+        ):
+            negative = write_json(
+                root,
+                cell / "negative-spec.json",
+                {
+                    "gate": gate,
+                    "negative": True,
+                    **(
+                        {"literature_group": literature_group.binding, "operation_deadline": deadline}
+                        if grouped
+                        else {}
+                    ),
+                    "budget": 10,
+                    "raw_path": (cell / "negative-facts.json").relative_to(root).as_posix(),
+                },
+            )
+            negative_command, negative_payload = prepare_audited_auxiliary_command(
+                python, root, WORKER, ("--spec", str(root / negative["path"])), cell / "negative-execution"
+            )
+            negative_process = yield AuxiliaryProcess(
+                negative_command, root, cell / "negative-execution", deadline, negative_payload
+            )
+            facts_path = cell / "negative-facts.json"
+            facts = read_json(root, facts_path) if facts_path.is_file() else {}
+            control = write_json(
+                root,
+                cell / "negative.json",
+                {
+                    **negative_process,
+                    "gate": gate,
+                    "source_fingerprint": fingerprint,
+                    "spec_artifact": negative,
+                    "raw_artifact": {
+                        "path": facts_path.relative_to(root).as_posix(),
+                        "sha256": hashlib.sha256(facts_path.read_bytes()).hexdigest(),
+                    }
+                    if facts
+                    else None,
+                    "raw_facts": facts,
+                },
+            )
+            if (
+                not complete_auxiliary_observation(negative_process)
+                or negative_process["exit_code"] != 23
+                or facts.get("exit_code") != 23
+                or negative_process["timed_out"]
+            ):
+                status = "fail"
+            details["negative_controls"] = [
+                {
+                    "name": f"{gate}:invalid-input",
+                    "expected_exit_code": 23,
+                    "observed_exit_code": negative_process["exit_code"],
+                    "artifact": control,
+                }
+            ]
+        if status == "pass":
+            try:
+                from infrastructure.reporting.native_auxiliary_print_custody import AuxiliaryPrintReaderOperation
+
+                print_operation = (
+                    AuxiliaryPrintReaderOperation(print_originals[0], root, deadline)
+                    if gate == "root:macos:rendering" and len(print_originals) == 1
+                    else None
+                )
+                validate_acceptance(
+                    requirement,
+                    gate_payload(requirement, fingerprint, status, details, []),
+                    SnapshotReader(root, operation_deadline=deadline, native_control_operation=print_operation),
+                )
+            except (OSError, ValueError, TypeError, KeyError, TimeoutError) as error:
+                status = "fail"
+                details["diagnostic"] = str(error)
+    payload = gate_payload(requirement, fingerprint, status, details, blockers)
+    bound = write_json(root, cell / "gate.json", payload)
+    if grouped:
+        retain_origin(root, directory, literature_group, gate, bound)
+    return gate, {
+        "status": status,
+        "command": details.get("command", ["auxiliary-preflight", gate]),
+        "artifact": bound["path"],
+        "artifact_sha256": bound["sha256"],
     }
 
 
@@ -147,10 +272,15 @@ def run_auxiliary_acceptance(
     evidence_dir: Path | None = None,
     interpreter: Path | None = None,
     producer_inputs: dict[str, dict[str, Any]] | None = None,
+    workers: int = 1,
+    matrix_cell: str | None = None,
 ) -> dict[str, Any]:
-    """Run a finite serial selection, retaining independently readable child facts."""
+    """Run a complete bounded selection with serial Source admission per scope."""
+    if type(workers) is not int or workers not in (1, 2, 3):
+        raise ValueError("auxiliary workers must be one, two or three")
     if type(timeout_seconds) is not int or timeout_seconds <= 0:
         raise ValueError("auxiliary deadline must be a positive integer")
+    deadline = time.monotonic() + timeout_seconds
     root = root.resolve(strict=True)
     fingerprint = source_fingerprint(root)
     requirements, faults = required_profile(root, SnapshotReader(root), fingerprint)
@@ -164,171 +294,91 @@ def run_auxiliary_acceptance(
     selection = tuple(ROOT_GATES if gates is None else gates)
     if not selection or len(set(selection)) != len(selection) or set(selection) - set(available):
         raise ValueError("auxiliary selection must contain unique declared gate IDs")
+    matrix_selection = None
+    if matrix_cell is not None:
+        from infrastructure.project.auxiliary_matrix_plan import selection as cell_selection, TIMEOUT_SECONDS
+
+        matrix_selection = cell_selection(requirements, matrix_cell)
+        if list(selection) != matrix_selection["gates"] or workers != 1 or timeout_seconds != TIMEOUT_SECONDS:
+            raise ValueError("matrix operation requires its full serial selection and original 1800-second clock")
     directory = evidence_directory(
         root, evidence_dir or root / "output/readiness" / f"auxiliary-{uuid.uuid4().hex}", fresh=True
     )
     python = (interpreter or Path(sys.executable)).absolute()
-    deadline = time.monotonic() + timeout_seconds
-    output: dict[str, Any] = {}
-    for index, gate in enumerate(selection):
-        requirement = available[gate]
-        cell = directory / f"{index:03d}"
-        status, details, blockers = "blocked", {}, []
-        if gate == "root:sandbox:transfer":
-            blockers = [
-                {
-                    "tool": "authorized remote sandbox",
-                    "reason": "select exact provider, sandbox destination and existing authorization; "
-                    "independently retrieve the admitted Root export",
-                }
-            ]
-        elif not python.is_file():
-            blockers = [
-                {
-                    "tool": "selected installed interpreter",
-                    "reason": "explicit executable is unavailable; acquisition is disabled",
-                }
-            ]
-        elif time.monotonic() >= deadline:
-            blockers = [{"tool": "auxiliary deadline", "reason": "whole-run deadline exhausted before child launch"}]
-        else:
-            before = source_fingerprint(root)
-            raw_path = cell / "facts.json"
-            spec = write_json(
+    from infrastructure.project.public_acceptance_literature_group import create_group
+
+    literature_group = create_group(root, directory, matrix_selection, python, fingerprint, producer_inputs, deadline)
+    operations = [
+        (
+            available[gate].scope,
+            _auxiliary_gate_operation(
                 root,
-                cell / "spec.json",
-                {
-                    "gate": gate,
-                    "budget": max(1, int(deadline - time.monotonic())),
-                    "raw_path": raw_path.relative_to(root).as_posix(),
-                    "producer_inputs": (producer_inputs or {}).get(requirement.scope, {}),
-                },
+                available[gate],
+                index,
+                directory,
+                python,
+                deadline,
+                fingerprint,
+                producer_inputs,
+                literature_group,
+            ),
+        )
+        for index, gate in enumerate(selection)
+    ]
+    batches = (
+        [operations]
+        if workers == 1
+        else [
+            [item for item in operations if item[0] == "root"],
+            [item for item in operations if item[0] != "root"],
+        ]
+    )
+    observed = []
+    interrupted: dict[int, list[dict[str, Any]]] = {}
+    original_indices = {id(operation): index for index, (_, operation) in enumerate(operations)}
+    for batch in batches:
+        try:
+            observed += execute_auxiliary_operations(
+                batch, workers=1 if batch is batches[0] else workers, deadline=deadline
             )
-            command = [
-                str(python),
-                "-m",
-                "infrastructure.project.public_acceptance_auxiliary_worker",
-                "--spec",
-                str(root / spec["path"]),
-            ]
-            process = supervise(command, root, cell / "execution", deadline)
-            after = source_fingerprint(root)
-            raw = read_json(root, raw_path) if raw_path.is_file() else {}
-            raw_binding = (
-                {
-                    "path": raw_path.relative_to(root).as_posix(),
-                    "sha256": hashlib.sha256(raw_path.read_bytes()).hexdigest(),
-                }
-                if raw
-                else None
-            )
-            process.update(
-                gate=gate,
-                source_fingerprint=fingerprint,
-                source_before=before,
-                source_after=after,
-                raw_artifact=raw_binding,
-                spec_artifact=spec,
-            )
-            binding = write_json(root, cell / "process.json", process)
-            details = {
-                **raw.get("details", {}),
-                "command": command,
-                "process_artifact": binding,
-                "raw_artifact": raw_binding,
-                "execution_exit_code": process["exit_code"],
+        except AuxiliaryDeadlineExceeded as error:
+            observed += error.results
+            interrupted = {
+                original_indices[id(batch[index][1])]: children for index, children in error.observations.items()
             }
-            status = (
-                "pass"
-                if process["exit_code"] == 0 and raw.get("status") == "pass"
-                else "blocked"
-                if process["exit_code"] == 75
-                else "fail"
-            )
-            if (
-                process["timed_out"]
-                or process["output_limit_exceeded"]
-                or before != fingerprint
-                or after != fingerprint
-                or raw.get("exit_code") != process["exit_code"]
-            ):
-                status = "fail"
-            if status == "blocked":
-                blockers = [{"tool": gate, "reason": raw.get("diagnostic", "actual auxiliary provider unavailable")}]
-            if (
-                status == "pass"
-                and requirement.kind in {"docs", "oracle", "platform", "domain", "live"}
-                and not details.get("negative_controls")
-            ):
-                negative = write_json(
-                    root,
-                    cell / "negative-spec.json",
-                    {
-                        "gate": gate,
-                        "negative": True,
-                        "budget": 10,
-                        "raw_path": (cell / "negative-facts.json").relative_to(root).as_posix(),
-                    },
-                )
-                negative_process = supervise(
-                    [
-                        str(python),
-                        "-m",
-                        "infrastructure.project.public_acceptance_auxiliary_worker",
-                        "--spec",
-                        str(root / negative["path"]),
-                    ],
-                    root,
-                    cell / "negative-execution",
-                    deadline,
-                )
-                facts_path = cell / "negative-facts.json"
-                facts = read_json(root, facts_path) if facts_path.is_file() else {}
-                control = write_json(
-                    root,
-                    cell / "negative.json",
-                    {
-                        **negative_process,
-                        "gate": gate,
-                        "source_fingerprint": fingerprint,
-                        "spec_artifact": negative,
-                        "raw_artifact": {
-                            "path": facts_path.relative_to(root).as_posix(),
-                            "sha256": hashlib.sha256(facts_path.read_bytes()).hexdigest(),
-                        }
-                        if facts
-                        else None,
-                        "raw_facts": facts,
-                    },
-                )
-                if negative_process["exit_code"] != 23 or facts.get("exit_code") != 23 or negative_process["timed_out"]:
-                    status = "fail"
-                details["negative_controls"] = [
-                    {
-                        "name": f"{gate}:invalid-input",
-                        "expected_exit_code": 23,
-                        "observed_exit_code": negative_process["exit_code"],
-                        "artifact": control,
-                    }
-                ]
-            if status == "pass":
-                try:
-                    validate_auxiliary_process(gate, fingerprint, details, SnapshotReader(root))
-                    validate_acceptance(
-                        requirement, gate_payload(requirement, fingerprint, status, details, []), SnapshotReader(root)
-                    )
-                except (OSError, ValueError, TypeError, KeyError) as error:
-                    status = "fail"
-                    details["diagnostic"] = str(error)
-        payload = gate_payload(requirement, fingerprint, status, details, blockers)
-        bound = write_json(root, cell / "gate.json", payload)
-        output[gate] = {
-            "status": status,
-            "command": details.get("command", ["auxiliary-preflight", gate]),
+            break
+    by_gate = dict(observed)
+    for index, gate in enumerate(selection):
+        if gate in by_gate:
+            continue
+        cell = directory / f"{index:03d}"
+        children = [
+            write_json(root, cell / f"interrupted-process-{ordinal}.json", child)
+            for ordinal, child in enumerate(interrupted.get(index, []))
+        ]
+        bound = write_json(
+            root,
+            cell / "gate.json",
+            gate_payload(
+                available[gate],
+                fingerprint,
+                "fail",
+                {
+                    "diagnostic": "original auxiliary deadline exhausted before complete gate admission",
+                    "original_process_artifacts": children,
+                },
+                [],
+            ),
+        )
+        by_gate[gate] = {
+            "status": "fail",
+            "command": ["auxiliary-deadline", gate],
             "artifact": bound["path"],
             "artifact_sha256": bound["sha256"],
         }
+    output = {gate: by_gate[gate] for gate in selection}
     current = source_fingerprint(root) == fingerprint
+    expired = time.monotonic() >= deadline
     report = {
         "schema_version": SCHEMA_VERSION,
         "platform_version": requirements[0].platform_version,
@@ -336,13 +386,27 @@ def run_auxiliary_acceptance(
         "roster": list(PUBLIC_PROJECT_NAMES),
         "gates": output,
         "source_current": current,
+        "auxiliary_workers": workers,
+        **(
+            {"literature_group": literature_group.binding, "literature_origin": literature_group.origin}
+            if literature_group is not None
+            else {}
+        ),
+        **({"auxiliary_selection": matrix_selection} if matrix_selection is not None else {}),
+        "deadline_exhausted": expired,
         "exit_code": 1
-        if not current or any(item["status"] == "fail" for item in output.values())
+        if expired or not current or any(item["status"] == "fail" for item in output.values())
         else 75
         if any(item["status"] == "blocked" for item in output.values())
         else 0,
     }
-    return {**report, "receipt": write_json(root, directory / "receipt.json", report)}
+    receipt = write_json(root, directory / "receipt.json", report)
+    if time.monotonic() >= deadline and not report["deadline_exhausted"]:
+        # Retention may finish late, but it can retain only a failed outcome.
+        # Same-run collection occurs after this producer's actual job outcome.
+        report.update(deadline_exhausted=True, exit_code=1)
+        receipt = write_json(root, directory / "receipt.json", report)
+    return {**report, "receipt": receipt}
 
 
 def admitted_root_export(root: Path, receipt_path: Path, reader: SnapshotReader | None = None) -> dict[str, str]:
@@ -368,6 +432,40 @@ def admitted_root_export(root: Path, receipt_path: Path, reader: SnapshotReader 
     return dict(payload["details"]["bundle_artifact"])
 
 
+def _incomplete_observation(process: Any) -> str:
+    """Name the exact condition that makes one supervised observation inadmissible.
+
+    The refusal outcome does not change; only the message becomes specific and the
+    process record is retained. A census or cleanup failure previously reported
+    itself as a checkout, commit or API mismatch, and nothing was written, so the
+    real condition could not be recovered from the transport.
+    """
+    if not isinstance(process, dict):
+        return "the supervised process record is missing"
+    if process.get("schema_version") != PROCESS_SCHEMA:
+        return f"the supervised process schema is {process.get('schema_version')!r}"
+    if process.get("accepted") is not True:
+        return "the supervised process was not accepted"
+    cleanup = process.get("cleanup")
+    if not isinstance(cleanup, dict):
+        return "the cleanup record is missing"
+    if cleanup.get("verified") is not True:
+        return "cleanup was not verified"
+    if cleanup.get("final_census_succeeded") is not True:
+        return "the final token census did not succeed"
+    if cleanup.get("final_census_matched_pids") != []:
+        return f"the final token census still matched pids {cleanup.get('final_census_matched_pids')!r}"
+    if type(process.get("pid")) is not int or process["pid"] <= 0:
+        return "the supervised process pid is missing"
+    if type(process.get("exit_code")) is not int:
+        return "the supervised process exit code is missing"
+    if process.get("timed_out") is not False:
+        return "the supervised process timed out"
+    if process.get("output_limit_exceeded") is not False:
+        return "the supervised process exceeded its output limit"
+    return "the supervised process custody record is incomplete"
+
+
 def run_sandbox_transfer(
     root: Path,
     *,
@@ -389,6 +487,10 @@ def run_sandbox_transfer(
         or re.fullmatch(r"[0-9a-f]{40}", source_commit) is None
     ):
         raise ValueError("sandbox transfer requires an exact repository, run ID and source commit")
+    # Keep the nominated token out of ambient environments, including cleanup helpers.
+    gh_token = os.environ.pop("GH_TOKEN", None)
+    if not gh_token:
+        raise ValueError("sandbox transfer requires explicit existing GH_TOKEN nomination")
     root = root.resolve(strict=True)
     reader = SnapshotReader(root)
     export = admitted_root_export(root, export_receipt.absolute(), reader)
@@ -414,18 +516,42 @@ def run_sandbox_transfer(
     if git is None:
         raise ValueError("actual source commit observation requires existing git")
     revision_process = supervise([git, "rev-parse", "HEAD"], root, directory / "revision", deadline)
+    revision_process_artifact = write_json(root, directory / "checkout-process.json", revision_process)
     revision_bytes = reader.read(revision_process["streams"]["stdout"]["path"]).content
-    if revision_process["exit_code"] != 0 or revision_bytes.decode().strip() != source_commit:
-        raise ValueError("actual checkout commit differs from nominated same-run source SHA")
+    if not complete_auxiliary_observation(revision_process):
+        raise ValueError(
+            f"actual source commit observation was not admissible: {_incomplete_observation(revision_process)}"
+        )
+    if revision_process["exit_code"] != 0:
+        raise ValueError(f"actual source commit observation exited {revision_process['exit_code']}")
+    observed_revision = revision_bytes.decode().strip()
+    if observed_revision != source_commit:
+        raise ValueError(
+            "actual checkout commit differs from nominated same-run source SHA: "
+            f"observed {observed_revision!r}, nominated {source_commit!r}"
+        )
     for label, endpoint in (
         ("artifact", f"repos/{repository}/actions/artifacts/{artifact_id}"),
         ("repository", f"repos/{repository}"),
     ):
-        process = supervise([gh, "api", "--hostname", "github.com", endpoint], root, directory / label, deadline)
-        if process["exit_code"] != 0 or process["timed_out"] or process["output_limit_exceeded"]:
-            raise ValueError("actual scoped GitHub artifact API read failed")
+        process = supervise_sandbox_transfer_api(
+            [gh, "api", "--hostname", "github.com", endpoint],
+            root,
+            directory / label,
+            deadline,
+            repository=repository,
+            artifact_id=artifact_id,
+            gh_token=gh_token,
+        )
+        process_artifact = write_json(root, directory / f"{label}-process.json", process)
+        if not complete_auxiliary_observation(process):
+            raise ValueError(
+                f"actual scoped GitHub artifact API read was not admissible: {_incomplete_observation(process)}"
+            )
+        if process["exit_code"] != 0:
+            raise ValueError(f"actual scoped GitHub artifact API read exited {process['exit_code']}")
         data = json.loads(reader.read(process["streams"]["stdout"]["path"]).content)
-        observations[label] = {"data": data, "process": write_json(root, directory / f"{label}-process.json", process)}
+        observations[label] = {"data": data, "process": process_artifact}
     metadata = observations["artifact"]["data"]
     repo = observations["repository"]["data"]
     workflow = metadata.get("workflow_run", {})
@@ -460,7 +586,7 @@ def run_sandbox_transfer(
             "source_commit": source_commit,
             "upload_outputs": outputs,
             "upload_outputs_artifact": {"path": upload_snapshot.relative, "sha256": upload_snapshot.sha256},
-            "checkout_process": write_json(root, directory / "checkout-process.json", revision_process),
+            "checkout_process": revision_process_artifact,
             "api_observations": observations,
             "export_artifact": export,
             "retrieved_artifact": {"path": retrieved.relative, "sha256": retrieved.sha256},

@@ -12,33 +12,32 @@ import hashlib
 import json
 import os
 import re
-import sys
 import types
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from infrastructure.core.execution_boundary import run_bounded_subprocess
+from infrastructure.project._hosted_api import fixed_hosted_api
 from infrastructure.core.files.secure_write import atomic_write_bytes_confined, read_bytes_confined
 from infrastructure.project.public_acceptance_evidence import evidence_directory, write_json
-from infrastructure.project.public_hosted_origin import (
-    DOWNLOAD_SCRIPT,
+from infrastructure.project._hosted_protocol import (
     MAX_ARCHIVE,
-    MAX_LISTING_PAGES,
     WORKFLOW,
-    _api_command,
     _context,
-    _merge_listing_pages,
-    _process,
+    collect_artifact_pages,
 )
 from infrastructure.project.public_reference_git import remaining
-from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
+from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES, public_cell_scope
+from infrastructure.reporting.native_cell_selection import (
+    cell_artifact_names,
+    native_union_members,
+    validate_native_transport_receipt,
+)
 from infrastructure.reporting.native_source_external_admission import NativeSourceContext
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader, json_object_from_bytes
 
 from infrastructure.reporting.native_hosted_transport_archive import (
     SCHEMA,
-    INDEX_ARTIFACT,
-    SHARD_PREFIX,
     MAX_SHARDS,
     MAX_MEMBERS,
     MAX_TOTAL,
@@ -48,6 +47,7 @@ from infrastructure.reporting.native_hosted_transport_archive import (
     _hash,
     _archive,
     _file_identity,
+    is_transport_output,
 )
 
 _COLLECTOR_KEY = object()
@@ -66,10 +66,8 @@ def _receive_native_original_file(
     when one exists. A differing earlier derived/evidence file is never replaced.
     This filesystem helper grants no Source or transport authentication itself.
     """
-    from infrastructure.reporting.native_hosted_original_producer import _mutable_output
-
     label = _path(label)
-    if not _mutable_output(label):
+    if not is_transport_output(label):
         raise ValueError("native hosted extraction refuses authored Source paths")
     target = root / label
     if target.exists() or target.is_symlink():
@@ -209,6 +207,10 @@ class NativeHostedArtifactCustodian:
         self.read_original_file(self._index["scopes"][0], value)
         return value
 
+    def native_receipt_bindings(self) -> tuple[dict[str, str], ...]:
+        """Keep the legacy original as one binding; unions retain every distinct original."""
+        return (self.native_receipt_binding(),)
+
     def retained_file_bindings(self) -> tuple[dict[str, Any], ...]:
         """Expose the complete authenticated byte census, without exporting authority."""
         scope = self._index["scopes"][0]
@@ -229,6 +231,7 @@ def collect_native_hosted_originals(
     run_id: int,
     head_sha: str,
     deadline: float,
+    cell: str | None = None,
 ) -> NativeHostedArtifactCustodian:
     """Actually authenticate exact Source/job/API digests and retrieve all shards.
 
@@ -247,33 +250,40 @@ def collect_native_hosted_originals(
     directory.mkdir(parents=True, mode=0o700)
     observations: list[dict[str, str]] = []
 
-    def execute(command: list[str], label: str) -> dict[str, Any]:
-        result = run_bounded_subprocess(
-            command, cwd=root, env=os.environ.copy(), timeout=remaining(deadline), capture_output=True
-        )
-        record = {
-            "command": command,
-            "exit_code": result.returncode,
-            "original_exit_code": result.original_returncode,
-            "timed_out": result.timed_out,
-            "custody_refused": result.custody_refused,
-            "diagnostic": result.command_error,
-            "stdout": result.stdout,
-            "stderr": result.stderr,
-        }
-        observations.append(write_json(root, directory / (label + "-process.json"), record))
-        _process(record, command)
-        remaining(deadline)
-        return record
+    api_transport = fixed_hosted_api(
+        root,
+        directory,
+        repository=repository,
+        run_id=run_id,
+        head_sha=head_sha,
+        deadline=deadline,
+        environment=os.environ.copy(),
+    )
 
-    def api(endpoint: str, label: str) -> dict[str, Any]:
-        raw = execute(_api_command(endpoint), label)
-        response = json_object_from_bytes(raw["stdout"].encode())
+    def api_response(method: str, number: int | None = None) -> dict[str, Any]:
+        if method == "run":
+            response, observed = api_transport.run_metadata()
+            label = "run"
+        elif method == "workflow":
+            response, observed = api_transport.workflow_metadata()
+            label = "workflow"
+        elif method == "primary-metadata":
+            assert number is not None
+            response, observed = api_transport.artifact_metadata(number)
+            label = "primary-metadata"
+        elif method == "jobs":
+            assert number is not None
+            response, observed = api_transport.job_page(number)
+            label = f"jobs-{number}"
+        else:
+            assert method == "listing" and number is not None
+            response, observed = api_transport.artifact_page(number)
+            label = f"listing-{number}"
+        observations.append(observed)
         observations.append(write_json(root, directory / (label + "-response.json"), response))
         return response
 
-    base = f"repos/{repository}"
-    run = api(f"{base}/actions/runs/{run_id}", "run")
+    run = api_response("run")
     repo = run.get("repository", {})
     head = run.get("head_repository", {})
     if (
@@ -286,7 +296,7 @@ def collect_native_hosted_originals(
         or type(repo.get("id")) is not int
     ):
         raise ValueError("native hosted producer is foreign or not the exact Source workflow")
-    workflow = api(f"{base}/contents/{WORKFLOW}?ref={head_sha}", "workflow")
+    workflow = api_response("workflow")
     if (
         workflow.get("path") != WORKFLOW
         or base64.b64decode(workflow["content"]) != source.current_source_reader.read(WORKFLOW).content
@@ -295,7 +305,7 @@ def collect_native_hosted_originals(
     jobs: list[dict[str, Any]] = []
     job_count: int | None = None
     for page in range(1, 6):
-        response = api(f"{base}/actions/runs/{run_id}/jobs?per_page=100&page={page}", f"jobs-{page}")
+        response = api_response("jobs", page)
         count, rows = response.get("total_count"), response.get("jobs")
         if (
             type(count) is not int
@@ -312,7 +322,11 @@ def collect_native_hosted_originals(
             raise ValueError("native hosted producer job pagination is incomplete")
     if len(jobs) != job_count:
         raise ValueError("native hosted producer job listing is incomplete")
-    selected_jobs = [job for job in jobs if job.get("name") == "native-original"]
+    selected_jobs = [
+        job
+        for job in jobs
+        if job.get("name") == ("native-original" if cell is None else f"native-original-cell ({cell})")
+    ]
     if (
         len(selected_jobs) != 1
         or selected_jobs[0].get("status") != "completed"
@@ -320,32 +334,24 @@ def collect_native_hosted_originals(
         or selected_jobs[0].get("head_sha") != head_sha
     ):
         raise ValueError("native hosted exact original producer did not genuinely complete successfully")
-    steps = [
-        step
-        for step in selected_jobs[0].get("steps", [])
-        if step.get("name") == "Original authenticated installed native format inventory"
-    ]
+    producer_step = "Original authenticated installed native format inventory"
+    if cell is not None:
+        producer_step += " (one project)"
+    steps = [step for step in selected_jobs[0].get("steps", []) if step.get("name") == producer_step]
     if len(steps) != 1 or steps[0].get("status") != "completed" or steps[0].get("conclusion") != "success":
         raise ValueError("native hosted source-declared installed producer step did not pass")
-    pages: list[dict[str, Any]] = []
-    for page in range(1, MAX_LISTING_PAGES + 1):
-        response = api(f"{base}/actions/runs/{run_id}/artifacts?per_page=100&page={page}", f"listing-{page}")
-        pages.append(response)
-        listing = _merge_listing_pages(pages, complete=False)
-        if len(listing["artifacts"]) == listing["total_count"]:
-            break
-    artifacts = _merge_listing_pages(pages, complete=True)["artifacts"]
+    listing, _ = collect_artifact_pages(lambda page: api_response("listing", page))
+    artifacts = listing["artifacts"]
+    index_name, shard_prefix = cell_artifact_names(cell)
     selected = {
         row["name"]: row
         for row in artifacts
-        if row.get("name") == INDEX_ARTIFACT or str(row.get("name", "")).startswith(SHARD_PREFIX)
+        if row.get("name") == index_name or str(row.get("name", "")).startswith(shard_prefix)
     }
     if (
         len(selected)
-        != sum(
-            row.get("name") == INDEX_ARTIFACT or str(row.get("name", "")).startswith(SHARD_PREFIX) for row in artifacts
-        )
-        or INDEX_ARTIFACT not in selected
+        != sum(row.get("name") == index_name or str(row.get("name", "")).startswith(shard_prefix) for row in artifacts)
+        or index_name not in selected
         or len(selected) > MAX_SHARDS + 1
     ):
         raise ValueError("native hosted artifact owner roster is duplicated or missing")
@@ -366,18 +372,9 @@ def collect_native_hosted_originals(
         ):
             raise ValueError("native hosted artifact is foreign, expired or unbound")
         target = directory / (name + ".zip")
-        raw = execute(
-            [
-                sys.executable,
-                "-I",
-                "-c",
-                DOWNLOAD_SCRIPT,
-                str(target),
-                *_api_command(f"{base}/actions/artifacts/{row['id']}/zip"),
-            ],
-            name,
-        )
-        content = read_bytes_confined(root, target, max_bytes=MAX_ARCHIVE)
+        content, process_binding = api_transport.download_artifact(row["id"], target)
+        raw = SnapshotReader(root).read(process_binding["path"]).json_object()
+        observations.append(process_binding)
         digest = hashlib.sha256(content).hexdigest()
         if (
             row.get("digest") != "sha256:" + digest
@@ -392,10 +389,11 @@ def collect_native_hosted_originals(
         observations.append({"path": target.relative_to(root).as_posix(), "sha256": digest})
         return _archive(content, maximum=MAX_ARCHIVE, count=1)
 
-    original_index = download(INDEX_ARTIFACT)
+    original_index = download(index_name)
     if set(original_index) != {"native-index.json"}:
         raise ValueError("native hosted index archive membership differs")
     index = json_object_from_bytes(original_index["native-index.json"])
+    expected_scopes = list(PUBLIC_PROJECT_NAMES) if cell is None else [public_cell_scope(cell)]
     if (
         set(index)
         != {
@@ -416,11 +414,15 @@ def collect_native_hosted_originals(
         or index.get("hosted_run_id") != run_id
         or index.get("source_commit") != head_sha
         or index.get("source_identity") != source.reference.source_identity
-        or index.get("scopes") != list(PUBLIC_PROJECT_NAMES)
-        or set(index.get("originals", {})) != set(PUBLIC_PROJECT_NAMES)
-        or set(index.get("pdfium_wheels", {})) != set(PUBLIC_PROJECT_NAMES)
+        or index.get("scopes") != expected_scopes
+        or set(index.get("originals", {})) != set(expected_scopes)
+        or set(index.get("pdfium_wheels", {})) != set(expected_scopes)
     ):
-        raise ValueError("native hosted index differs from complete externally admitted Source/public roster")
+        raise ValueError(
+            "native hosted index differs from complete externally admitted Source/public roster"
+            if cell is None
+            else "native hosted cell index differs from its declared single Source scope"
+        )
     shards = index.get("shards")
     files = index.get("files")
     if (
@@ -428,14 +430,14 @@ def collect_native_hosted_originals(
         or not 0 < len(shards) <= MAX_SHARDS
         or not isinstance(files, list)
         or len(files) > MAX_MEMBERS
-        or set(selected) != {INDEX_ARTIFACT, *(SHARD_PREFIX + f"{i:04d}" for i in range(len(shards)))}
+        or set(selected) != {index_name, *(shard_prefix + f"{i:04d}" for i in range(len(shards)))}
     ):
         raise ValueError("native hosted bounded shard/file census differs")
     chunk_paths: dict[str, Path] = {}
     total_chunks = 0
     for ordinal, shard in enumerate(shards):
         remaining(deadline)
-        archive_members = download(SHARD_PREFIX + f"{ordinal:04d}")
+        archive_members = download(shard_prefix + f"{ordinal:04d}")
         filename = f"native-shard-{ordinal:04d}.zip"
         if (
             set(archive_members) != {filename}
@@ -507,3 +509,113 @@ def collect_native_hosted_originals(
     return NativeHostedArtifactCustodian(
         source, index, members, tuple(observations), deadline=deadline, key=_COLLECTOR_KEY
     )
+
+
+class NativeHostedCellUnion(NativeHostedArtifactCustodian):
+    """Delegate to every real cell custodian under one live Source and original clock.
+
+    No combined Original or passing receipt is minted. The full reader consumes
+    each independently authenticated cell receipt and every retained byte.
+    """
+
+    def __init__(
+        self,
+        source: NativeSourceContext,
+        cells: Mapping[str, NativeHostedArtifactCustodian],
+        *,
+        deadline: float,
+        key: object,
+    ) -> None:
+        if (
+            key is not _COLLECTOR_KEY
+            or not isinstance(source, NativeSourceContext)
+            or tuple(cells) != PUBLIC_PROJECT_NAMES
+        ):
+            raise ValueError("native union requires its actual complete ordered cell collector")
+        self._source = source
+        self._owner_pid = os.getpid()
+        self._deadline = deadline
+        self._cells = types.MappingProxyType(dict(cells))
+        self.repository = next(iter(cells.values())).repository
+        self.run_id = next(iter(cells.values())).run_id
+        self.head_sha = source.reference.commit
+        for scope, held in self._cells.items():
+            if (
+                type(held) is not NativeHostedArtifactCustodian
+                or held._index["scopes"] != [scope]
+                or held.deadline != deadline
+                or (held.repository, held.run_id, held.head_sha) != (self.repository, self.run_id, self.head_sha)
+            ):
+                raise ValueError("native cell union lost exact cell, Source, run or clock ownership")
+            held.verify_source(source, scope=scope)
+            binding = held.native_receipt_binding()
+            validate_native_transport_receipt((scope,), json_object_from_bytes(held.read_original_file(scope, binding)))
+        self.retained_file_bindings()
+
+    def verify_source(self, source: NativeSourceContext, *, scope: str) -> None:
+        remaining(self.deadline)
+        if source is not self._source or scope not in self._cells:
+            raise ValueError("native union lost its actual collector/current Source scope")
+        self._cells[scope].verify_source(source, scope=scope)
+
+    def read_original_file(self, scope: str, binding: object) -> bytes:
+        self.verify_source(self._source, scope=scope)
+        return self._cells[scope].read_original_file(scope, binding)
+
+    def original_source_binding(self, scope: str) -> tuple[str, str, str]:
+        self.verify_source(self._source, scope=scope)
+        return self._cells[scope].original_source_binding(scope)
+
+    def original_pdfium_inputs(self, scope: str) -> dict[str, Any]:
+        self.verify_source(self._source, scope=scope)
+        return self._cells[scope].original_pdfium_inputs(scope)
+
+    def read_original_pdfium_wheel(self, scope: str) -> tuple[str, bytes]:
+        self.verify_source(self._source, scope=scope)
+        return self._cells[scope].read_original_pdfium_wheel(scope)
+
+    def original_launch_data(self, scope: str) -> dict[str, Any]:
+        self.verify_source(self._source, scope=scope)
+        return self._cells[scope].original_launch_data(scope)
+
+    def native_receipt_binding(self) -> dict[str, str]:
+        raise ValueError("native cell union has distinct original receipts; consume every binding")
+
+    def native_receipt_bindings(self) -> tuple[dict[str, str], ...]:
+        return tuple(cell.native_receipt_binding() for cell in self._cells.values())
+
+    def retained_file_bindings(self) -> tuple[dict[str, Any], ...]:
+        remaining(self.deadline)
+        result = native_union_members(
+            tuple((scope, cell.retained_file_bindings()) for scope, cell in self._cells.items())
+        )
+        remaining(self.deadline)
+        return result
+
+
+def collect_native_hosted_cell_union(
+    source: NativeSourceContext,
+    directory: Path,
+    *,
+    repository: str,
+    run_id: int,
+    head_sha: str,
+    deadline: float,
+) -> NativeHostedArtifactCustodian:
+    """Authenticate all Source cells now; no partial union or retained-JSON entry exists."""
+    remaining(deadline)
+    if not isinstance(source, NativeSourceContext) or source.reference.commit != head_sha:
+        raise ValueError("native union collector requires independently admitted exact-commit Source")
+    cells = {}
+    for scope in PUBLIC_PROJECT_NAMES:
+        cell = scope.removeprefix("templates/")
+        cells[scope] = collect_native_hosted_originals(
+            source,
+            directory / "cells" / cell,
+            repository=repository,
+            run_id=run_id,
+            head_sha=head_sha,
+            deadline=deadline,
+            cell=cell,
+        )
+    return NativeHostedCellUnion(source, cells, deadline=deadline, key=_COLLECTOR_KEY)

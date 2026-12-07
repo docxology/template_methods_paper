@@ -9,7 +9,7 @@ USAGE (from the template/ repo root)::
     uv run python scripts/publish/export_for_publishing.py --project templates/my_book
     uv run python scripts/publish/export_for_publishing.py \\
         --project templates/my_book \\
-        --output-dir ~/Documents/GitHub/publishing/workspace/imports/
+        --output-dir /path/to/publishing/workspace/imports/
 
 Artifacts collected per project:
     - output/pdf/          → *.pdf
@@ -53,26 +53,6 @@ sys.path.insert(0, str(REPO))
 # --- defaults -----------------------------------------------------------------
 
 
-def _default_output_dir() -> Path:
-    """Resolve where an export bundle lands by default.
-
-    The bundle must be written where the publishing repo's importer reads
-    it (``workspace/imports/`` under a publishing checkout). The first
-    candidate whose publishing checkout exists wins: the DAF working-stack
-    checkout sibling to this template clone, then the standalone legacy
-    location. With neither present (fresh public clone), the legacy home
-    location is returned and created on demand by the export pipeline.
-    """
-    candidates = (
-        REPO.parent / "projects" / "ongoing" / "DAF" / "publishing" / "workspace" / "imports",
-        Path.home() / "Documents" / "GitHub" / "publishing" / "workspace" / "imports",
-    )
-    for candidate in candidates:
-        if candidate.parents[1].is_dir():
-            return candidate
-    return candidates[-1]
-
-
 # --- helpers ------------------------------------------------------------------
 
 
@@ -96,7 +76,10 @@ def _root_descriptor(root: Path, existing_fd: int | None = None) -> Iterator[int
     absolute = root.absolute()
     if ".." in absolute.parts:
         raise ValueError(f"export root must not contain traversal: {root}")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # Ancestors need search permission, not directory-listing permission.
+    # Retain no-follow directory handles; actual artifact opens still require read access.
+    access = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
+    flags = access | os.O_DIRECTORY | os.O_NOFOLLOW
     current = os.open(absolute.anchor, flags)
     try:
         for part in absolute.parts[1:]:
@@ -379,10 +362,8 @@ def export_for_publishing(
         Qualified project name, e.g. ``'templates/my_book'`` or ``'working/draft'``.
     output_dir:
         Root directory under which the timestamped bundle is created.
-        Defaults to the auto-detected publishing checkout's
-        ``workspace/imports/`` (DAF working-stack sibling checkout first,
-        legacy ``~/Documents/GitHub/publishing`` location as fallback);
-        ``--output-dir`` overrides.
+        Defaults to ``output/publishing_exports/`` under the selected repository.
+        Pass an explicit directory to hand off to a publishing checkout.
     repo_root:
         Path to the template/ repository root.  Defaults to the repo root
         inferred from this script's location.
@@ -400,7 +381,7 @@ def export_for_publishing(
         If no artifacts were found in output/.
     """
     repo_root = repo_root or REPO
-    output_dir = output_dir or _default_output_dir()
+    output_dir = output_dir or repo_root / "output" / "publishing_exports"
 
     # Resolve project root
     project_root = _resolve_project_root(project, repo_root)
@@ -470,9 +451,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help=(
-            "Root directory for the export bundle. Defaults to the publishing "
-            "checkout's workspace/imports (auto-detected; falls back to "
-            "~/Documents/GitHub/publishing/workspace/imports)."
+            "Root directory for the export bundle. Defaults to output/publishing_exports under the selected repository."
         ),
     )
     parser.add_argument(

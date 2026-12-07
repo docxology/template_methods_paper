@@ -6,23 +6,47 @@ Rendering turns manuscript sources and project outputs into publication formats:
 combined PDFs, slides, web HTML, DOCX, and EPUB. It coordinates format-specific
 renderers without owning validation policy or project analysis.
 
+Stable package exports resolve on first access, following the core/validation
+facade convention. Discovery and bibliography leaf imports do not initialize
+`RenderManager` or optional format providers; explicit public imports still
+return their original provider objects.
+
+WebRenderer pages share one `assets/source-web-fonts.js` per output directory,
+containing one deterministic native LZMA-Alone stream for the unchanged twelve
+Source font bodies and full OFL notice. Preserve the native unknown-size header
+and end marker. The Source-pinned local LZMA-JS adaptation and full MIT notice
+travel in the asset; no font fetch, worker or new browser compression API is
+needed. Bound compressed input, output and dictionary before decoding. Require
+the separate exact finite output budget, complete input and unsigned final range
+state; refuse truncated, over-budget and trailing streams. Every reconstructed
+face still passes its original length and SHA-256 checks before font
+construction. Independent native controls use the current raw
+inline font API; explicit per-face transport encodings are refused.
+Copy
+the complete web directory, including assets, for offline/file or HTTP reading;
+an HTML file alone is no longer the complete font-bearing export. The inline
+`source_web_font_script()` API remains available to independent native controls.
+Generic slide typography is unchanged. Shared publication uses confined atomic
+writes and never follows asset symlinks; browser font hashes remain observations,
+not a claim of complete native-format acceptance.
+
 ## Map
 
 | Area | Files | Role |
 | --- | --- | --- |
-| Facade | `core.py`, `config.py` | `RenderManager` and rendering configuration. |
+| Facade | `__init__.py`, `core.py`, `config.py` | Lazy stable exports, `RenderManager` and rendering configuration. |
 | Security profile | `security.py` | Trusted-local and isolated untrusted subprocess options, credential-free environments, and bounded output roots. |
 | PDF pipeline | `pdf_renderer.py`, `_pdf_combined_*.py`, `_pdf_title_page.py`, `_pdf_latex_helpers.py` | Combined PDF assembly, title/publishing pages, LaTeX helpers. |
-| Format renderers | `slides_renderer.py`, `_slides_accessibility.py`, `_slides_accessibility_ast.py`, `_slides_accessibility_composition.py`, `_slides_accessibility_contracts.py`, `_slides_accessibility_figures.py`, `_slides_accessibility_image_io.py`, `_slides_accessibility_limits.py`, `_slides_presentation_variants.py`, `_slides_accessibility_tables.py`, `_slides_accessibility_text_geometry.py`, `_slides_accessibility_raw_tex.py`, `_slides_accessibility_reveal.py`, `_slides_accessibility_reveal_controls.py`, `_slides_math_header.py`, `_slides_tex_figures.py`, `_slides_tex_tables.py`, `_slides_beamer_geometry.py`, `_slides_codelisting.py`, `_slides_framebreaks.py`, `web_renderer.py`, `_web_markdown_preprocess.py`, `_web_postprocess.py`, `_web_figure_details.py`, `docx_renderer.py`, `epub_renderer.py`, `pptx_deck.py`, `slide_deck.py`, `_slide_draw.py`, `_slide_font_encoding.py`, `_slide_figure_layout.py`, `mermaid_figure.py` | Slides, opt-in semantic accessible-slide composition and fail-closed geometry, bounded Pandoc trees, confined local-raster inspection, figure allocation and intrinsic-raster checks, writer-specific formal-content fallback, Reveal navigation/zoom controls, Beamer math-header and figure/table safe-area helpers, rendered Beamer coordinate validation, profile-aware captioned listings and archive frame splitting, HTML orchestration, web-only Markdown preprocessing (citations/theorems), deterministic HTML post-processing and structured figure-detail association, dedicated DOCX and EPUB rendering, PPTX deck rendering, slide deck helpers, and Mermaid figure rendering. |
-| Pandoc filters | `_pandoc_filters.py`, `_pandoc_args.py`, `formalism.lua`, `convert_latex_images.lua`, `_beamer_allowframebreaks.lua` | `_pandoc_filters.py` resolves the repo-shipped Lua filters for every writer; `formalism.lua` numbers Definition/Proposition/Theorem blocks and resolves `[@def:...]`. `_pandoc_args.combined_pandoc_args` assembles the shared combined-edition extra args (resource-path triple, formalism filter, crossref probe, citeproc+bibliography) for the DOCX/EPUB/ebook lanes. |
+| Format renderers | `slides_renderer.py`, `_slides_accessibility_ast.py`, `_slides_accessibility_composition.py`, `_slides_accessibility_contracts.py`, `_slides_accessibility_figures.py`, `_slides_accessibility_image_io.py`, `_slides_accessibility_limits.py`, `_slides_presentation_variants.py`, `_slides_accessibility_tables.py`, `_slides_accessibility_text_geometry.py`, `_slides_accessibility_raw_tex.py`, `_slides_accessibility_reveal.py`, `_slides_accessibility_reveal_controls.py`, `_slides_math_header.py`, `_slides_tex_figures.py`, `_slides_tex_tables.py`, `_slides_beamer_geometry.py`, `_slides_codelisting.py`, `_slides_framebreaks.py`, `web_renderer.py`, `_web_markdown_preprocess.py`, `_web_postprocess.py`, `_web_figure_details.py`, `docx_renderer.py`, `epub_renderer.py`, `pptx_deck.py`, `slide_deck.py`, `_slide_draw.py`, `_slide_font_encoding.py`, `_slide_figure_layout.py`, `mermaid_figure.py` | Slides, opt-in semantic accessible-slide composition and fail-closed geometry, bounded Pandoc trees, confined local-raster inspection, figure allocation and intrinsic-raster checks, writer-specific formal-content fallback, Reveal navigation/zoom controls, Beamer math-header and figure/table safe-area helpers, rendered Beamer coordinate validation, profile-aware captioned listings and archive frame splitting, HTML orchestration, web-only Markdown preprocessing (citations/theorems), deterministic HTML post-processing and structured figure-detail association, dedicated DOCX and EPUB rendering, PPTX deck rendering, slide deck helpers, and Mermaid figure rendering. |
+| Pandoc filters | `_pandoc_filters.py`, `_pandoc_args.py`, `formalism.lua`, `convert_latex_images.lua`, `_beamer_allowframebreaks.lua` | `_pandoc_filters.py` resolves the repo-shipped Lua filters for every writer; `formalism.lua` numbers Definition/Proposition/Theorem/Lemma/Corollary/Remark/Axiom/Claim/Example blocks and resolves `[@def:...]`; `_pandoc_filters.py` also holds the single registry of those kinds (`FORMALISM_KINDS`) and of every cross-reference label prefix the Python validators treat as not-a-bibliography-key. `_pandoc_args.combined_pandoc_args` assembles the shared combined-edition extra args (resource-path triple, formalism filter, crossref probe, citeproc+bibliography) for the DOCX/EPUB/ebook lanes. |
 | Bibliographies | `_bibliography.py`, `_pdf_combined_bibliography.py` | Shared sorted `manuscript/*.bib` discovery, repeated/symlink-path deduplication, duplicate-key rejection, Pandoc arguments, and PDF bibliography injection. |
 | Manuscript source | `manuscript_discovery.py`, `manuscript_injection.py`, `_manuscript_source.py`, `manuscript_composition.py`, `render_cache.py` | Section ordering, substitutions, resolved manuscript trees, render-boundary composition evidence (`manuscript_composition.py`), and modular section caching (`render_cache.py`). |
-| LaTeX support | `latex_utils.py`, `latex_package_validator.py`, `preflight.py` | Compilation and package checks. |
+| LaTeX support | `latex_utils.py`, `latex_package_validator.py`, `preflight.py` | Compilation and package checks; required `fvextra` wraps literal and highlighted code without rewriting its bytes or reducing font sizes. |
 | LaTeX checks | `latex_discovery.py`, `latex_validation.py`, `latex_log_quality.py`, `latex_texttt.py` | `kpsewhich`/per-package discovery, required/optional package `ValidationReport`, render-log findings for overfull/underfull boxes and undefined references, and rewriting long `\texttt{}` spans into a breakable monospace macro. |
 | docxplus export (opt-in) | `docxplus_export.py`, `docxplus_stage.py` | Exports a project as a conforming `.docx` that also carries its own source tree in a signed manifest. The container format is imported from upstream ([docxology/docxplus](https://github.com/docxology/docxplus)), never vendored; both modules skip cleanly when the optional `docxplus` extra is absent. |
 | Ebook formats | `ebook_bundle.py`, `ebook_stage.py`, `mobi_renderer.py` | `EbookBundleManager.generate_all` ties EPUB/MOBI/DOCX plus metadata together; `ebook_stage.py` is the opt-in ebook stage orchestrator; `mobi_renderer.py` renders MOBI via a pandoc EPUB intermediate and calibre `ebook-convert`. |
 | Executable bundle | `dockerfile_gen.py`, `manifest.py` | Deterministic reproducible-build Dockerfile generation (pinned base image and `uv` version) and the Stage-10 `manifest.json` of pinned numerical claims, git metadata, and build environment. |
-| CLI | `cli.py`, `render_all_cli.py` | Module commands and legacy all-format entrypoint. |
+| CLI | `cli.py` | PDF, slides, web and all-format commands. |
 
 ## Internal rendering responsibilities
 
@@ -34,6 +58,9 @@ renderers without owning validation policy or project analysis.
   `_slides_accessibility_tables.py` composes whole-row excerpts.
 - `_slides_beamer.py` prepares Pandoc arguments, applies ordered TeX transforms,
   and rejects overflow. `SlidesRenderer` retains execution and output lifecycle.
+- Slide callers import policy from `_slides_accessibility_contracts.py`,
+  composition from `_slides_accessibility_composition.py`, and Reveal checks
+  from `_slides_accessibility_reveal.py`.
 - `_web_assets.py` owns reader assets/styles, `_web_links.py` resolves and
   validates links, `_web_io.py` uses the shared confined atomic writer, and
   `_web_postprocess.py` owns HTML/figure transformations. Existing helper import
@@ -43,6 +70,14 @@ HTML rewrites preserve existing permissions and leave unchanged files alone.
 HTML and Beamer TeX rewrites use exclusive temporary files in the destination
 folder, so a planted predictable temporary symlink cannot redirect the write.
 Unsupported URI schemes fail validation even when their URL path is empty.
+
+Archive figure frames measure the active theme's actual wrapped title box,
+reserve title/baseline space, and only shrink images. Mixed raw content retains
+the conservative fallback. `_archive_figure_frames.lua` runs after Crossref;
+`_table_header_breaks.lua` runs after archive table pagination and before
+Crossref, including the combined PDF factory. Header breaks use primitive TeX
+penalties, require no macros/packages, preserve fonts and body cells, and abstain
+on nested/spanned header content. Literal examples are not a rewrite surface.
 
 ## Release acceptance modules
 
@@ -55,6 +90,7 @@ Unsupported URI schemes fail validation even when their URL path is empty.
 | `office_diagram_layout.py` | Complete the already declared original-diagram DOCX 4.2-inch height cap. |
 | `office_mermaid_projection.py` | Project successful source-owned Mermaid figures into native Office images. |
 | `office_native_projection.py` | Source-owned native Office equation and bookend layout projection. |
+| `output_validation.py` | Shared read-only output-format checks for rendering and publication gates, including combined HTML and expected slide artifacts. |
 
 ## Boundaries
 
@@ -79,7 +115,7 @@ Unsupported URI schemes fail validation even when their URL path is empty.
   copy whenever it is project-resolved — it carries the generated-ordering or
   project-resolved marker, or the source is still a `{{TOKEN}}` template whose
   tokens the injected copy has substituted
-  (`_manuscript_source.is_project_resolved`). A project generator's
+  (`validation.content.manuscript_config.is_project_resolved`). A project generator's
   substitution is never overwritten by the source template.
 - Whichever copy wins, `_manuscript_source.verify_config_tokens_resolved`
   rejects a surviving `{{UPPER_SNAKE}}` token in the `config.yaml` the render
@@ -113,7 +149,7 @@ Unsupported URI schemes fail validation even when their URL path is empty.
   permissions, and EPUB's first uncompressed `mimetype` member while
   normalizing member timestamps.
 - Body-figure alternatives come from `output/figures/figure_registry.json`,
-  using either top-level `alt` or `metadata.alt_text`. Combined and per-section
+  using either top-level `alt_text` or `metadata.alt_text`. Combined and per-section
   HTML replace Pandoc's caption-derived image alternative only when the
   rendered label and figure path exactly match the registry; blank metadata or
   a present label/path disagreement fails the render. Non-empty authored alt
@@ -122,6 +158,16 @@ Unsupported URI schemes fail validation even when their URL path is empty.
   options only on the opt-in `metadata.tagged_pdf: true` LuaLaTeX path.
   Untagged PDFs are unchanged, and neither tagged rendering nor metadata
   injection is a claim of PDF/UA certification.
+- Rebase image sources only in emitted HTML, before exact web registry matching.
+  Never apply HTML image rewriting to raw Markdown, where inline/fenced code
+  may contain literal image tags and paths.
+- Requested bibliography processing is blocking: a nonzero native BibTeX exit
+  stops before final PDF promotion. Actual compiler auxiliary requests, including
+  `nocite` and included aux files, determine whether processing is required;
+  merely retaining an unused `.bib` file does not.
+- Keep prior published PDFs on source/compilation failure. Remove stale staging
+  PDFs before each compile and never accept an old final/staging PDF as a new
+  producer result. Retain diagnostics; consuming projects need no second driver.
 - Figure-registry 1.2 records may add a structured `long_description` and an
   `exact_value_fallback`. The renderer associates long descriptions through
   `aria-details`, validates the exact-value identifier inventory and its safe
@@ -216,16 +262,20 @@ Unsupported URI schemes fail validation even when their URL path is empty.
   HTML-only semantic fallback, so neither writer silently loses the statement.
   Dense captions and complete
   tables link to the canonical manuscript HTML. Beamer remains an explicitly
-  labelled untagged presentation derivative. Neither a successful render nor
+  labeled untagged presentation derivative. Neither a successful render nor
   these design constraints establish WCAG or PDF/UA conformance.
-- Accessible single-image figures may select a bounded, source-bound panel
+- Accessible and archive Beamer single-image figures may select a bounded, source-bound panel
   manifest through `data-slide-manifest`. `_slides_presentation_variants.py`
   owns unique-key schema validation, ordered panel expansion, and the final
   embedded PDF label-size gate; `_slides_accessibility_image_io.py` owns all
-  confined resource reads. Canonical manuscript figures and archive mode retain
-  their original sources. Keep producer label measurements bound to exact
+  confined resource reads. Canonical manuscript figures and archive Reveal retain
+  their original sources. Archive Beamer keeps one conceptual figure through
+  Crossref, isolates its ordered images, and emits its complete caption once
+  on following word-boundary continuation frames. The actual combined AUX
+  supplies caption and local-reference numbers in strict refreshes. Keep producer label measurements bound to exact
   raster hashes, require the 16-point minimum after embedding, and preserve
-  paired-output cleanup on a failed scale check. This proves declared integrity
+  accessible paired-output cleanup on a failed scale check. Archive removes
+  its invalid PDF without claiming a paired reader contract. This proves declared integrity
   and scale, not semantic completeness or accessibility conformance.
 - Canonical Stage 03 rendering emits one exact `*_slides.pdf` and
   `*_slides.html` pair per eligible source only in `accessible` mode. The pair
@@ -262,9 +312,21 @@ Unsupported URI schemes fail validation even when their URL path is empty.
   `_pandoc_filters.formalism_filter_args()`, never by hand-writing the path;
   the combined DOCX/EPUB/ebook lanes get it through
   `_pandoc_args.combined_pandoc_args`, which also carries the shared
-  resource-path triple and citeproc wiring;
-  `tests/infra_tests/rendering/test_formalism_wiring.py` reads the constructed
-  command line of each writer and fails if one drops it.
+  resource-path triple and citeproc wiring. Validate the produced numbers,
+  citation text, and real destinations rather than treating command-line
+  presence as evidence of rendered correctness. The real consumer regressions
+  in `tests/infra_tests/rendering/test_web_fragments.py` exercise forward/back
+  references, grouped/narrative citations, global counters, and split/combined
+  destination ownership; `test_formalism_filter.py` covers the filter semantics.
+- `_pandoc_filters.py` holds the only list of cross-reference label prefixes
+  (pandoc-crossref `sec/fig/tbl/eq/lst`, the formalism kinds, and the
+  externally resolved `inv/conj/alg`). The pre-render citation validator, the
+  prose citation extractor and the publication audit's placeholder scan all
+  read it; never add a prefix list of their own. `formalism.lua` keeps its own
+  `DEFAULT_KINDS` table because it is copied and hash-bound as a single file,
+  so add a kind to both together: `test_formalism_kinds.py` parses the Lua
+  table, compares it with `FORMALISM_KINDS`, and runs real pandoc over one block
+  of every registered kind.
 - `pandoc-crossref` is an optional external binary, so a missing one warns and
   continues. `formalism.lua` ships with the repo, so a missing one **raises**
   `FormalismFilterMissingError` — degrading to unnumbered output while exiting
@@ -276,9 +338,16 @@ Unsupported URI schemes fail validation even when their URL path is empty.
   of regular-file outputs, and reject malformed or unwritable cache state with
   a `RenderCacheError`. Callers must regenerate a render when the cache is
   missing or invalid.
-- The per-section HTML path (`WebRenderer.render`) intentionally gets neither
-  filter: it pre-converts citations and renders sections standalone, where
-  restarted numbering would be misleading.
+- `WebRenderer.render(source)` produces an isolated single-source preview.
+  `render_combined(complete_sources, manuscript_dir, project_name)` resolves the
+  whole manuscript once, creates or replaces the exact roster of split pages
+  in that global context, and produces `index.html`. A preview call is not
+  required. Finalized split pages share the combined edition's formalism,
+  cross-reference, citation, and footnote numbers. Keep live local anchors
+  local; route unique remote anchors to their actual produced pages and
+  combined-only bibliography/footnote/contents destinations to `index.html`.
+  Do not replace reference-looking strings in raw HTML, scripts, styles,
+  comments, code examples, or inert templates.
 - Raw-LaTeX theorem-like environments (`\begin{theorem|lemma|proposition|`
   `corollary|definition}`) render in the PDF via the manuscript preamble's
   `\newtheorem` definitions. Pandoc's HTML writer cannot, so `web_renderer.py`
@@ -304,7 +373,7 @@ uv run python -m infrastructure.rendering.cli web manuscript.md
 
 ```bash
 uv run pytest tests/infra_tests/rendering -q
-uv run pytest tests/infra_tests/rendering/test_slides_accessibility.py -q -m slow
+uv run pytest tests/infra_tests/rendering/test_slides_beamer_accessibility.py -q -m slow
 uv run pytest projects/templates/template_textbook/tests/test_mermaid.py -q
 ```
 
@@ -328,7 +397,41 @@ local TeX engine. If rendering behavior changes, run at least one real
 - [`../validation/AGENTS.md`](../validation/AGENTS.md)
 
 Web preprocessing uses a private temporary directory for each section and the
-confined atomic writer for combined Markdown. Predictable legacy temporary
+confined atomic writer for combined Markdown. Predictable temporary
 paths are never opened or removed; failures propagate without falling back to
 unprocessed source. The real-Pandoc regression probes live in
 `tests/infra_tests/rendering/test_web_renderer.py`.
+
+The PDF and slide wrapping headers share the same conditional `seqsplit` loader
+and an unconditional `providecommand` fallback. Do not nest parameterized macro
+definitions inside `IfFileExists` arguments. Compiler nonzero exits remain
+failures even when TeX writes a structurally valid PDF; no log signature grants
+an error waiver. Real article/Beamer and erroneous-document controls live in
+`tests/infra_tests/rendering/test_latex_texttt_native.py`.
+
+Paper frontmatter is owned by `_paper_frontmatter.py` (strict layout and held-byte
+composition) and `_paper_frontmatter_render.py` (measured PDF regions and HTML
+structural placement). Carry the admitted `PaperLayout` through Stage03 and the
+existing RenderManager combined methods. Keep one whole-document Pandoc pass,
+exact-once source partitioning, full captions and registry alternatives; reject
+missing/reordered boundaries and measured overflow. Preserve no-frontmatter
+behavior and original composition algorithm meanings. See
+[ordered paper frontmatter](README.md#ordered-paper-frontmatter) and the focused
+real-file tests in `test_paper_frontmatter.py` and
+`test_paper_frontmatter_reconstruction.py`. Final native/source-current and
+independent acceptance remain separate from a development fixture.
+
+Stage 3 prepares enabled native transmission assets before project hydration can seal their visualization evidence. It preserves explicit paper-frontmatter admission and repeats the bookend write after hydration restores the manuscript tree. Skipping hydration retains the existing final bookend path.
+
+
+The current exact Mermaid CLI12.2 profile is owned by [`_mermaid_v122.py`](_mermaid_v122.py)
+and its separate single/ordered SDK assets. It preserves the curated licensed
+font constructor before layout, used-face embedding, explicit default theme,
+1400×900 native viewport and scale one, with upstream font embedding disabled.
+Historical11.16 and12.0 profiles remain exact separate adapters. The standalone
+caller preserves custom rectangles/backgrounds through a distinct literal
+request; those values cannot borrow native fixed-profile admission. Ordinary
+current-profile caches bind the actual Source lock, Node body and consumed
+adapter/request/font inputs; genuine native owners always execute their call.
+Run `npm run test:katex-trust` for the output-only inherited-trust regression.
+Component rendering and dependency audits do not grant native or release acceptance.

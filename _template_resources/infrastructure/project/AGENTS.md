@@ -2,6 +2,76 @@
 
 ## Purpose
 
+`pdfium_fixture_preparation.py` nominates one actual-platform wheel from `uv.lock`
+for the genuine PDFium external-fixture controls. It requires curl 8.4.0 or newer,
+disables glob expansion and redirects, and writes only a fresh external physical
+scratch directory. Exact bounded hash/size verification precedes its success
+receipt. Preparation is DATA, not native execution or Source acceptance.
+
+Audited acceptance launchers suppress bytecode writes during isolated Python
+startup (`-IB`), including genuine `.pth` imports before the worker body. The
+existing Source audit enables writes only after validating its fresh private
+cache prefix. Public imports still require executed-source and cache-byte
+verification; selected runtime entries remain read-only. Payload preparation
+and portable readback preserve the same exact startup flags and body positions.
+
+Darwin print custody: `auxiliary_print_code.py` binds the actual Source-generated
+worker payload to the parent-held spec/run/PID/deadline and retains executed
+Code before private cache cleanup. `auxiliary_print_hosted.py` authenticates the
+fixed same-run Darwin producer job/artifact using actual API/download results.
+Do not construct print originals from parsed receipts or broaden Root's six
+artifact roster; the live supervisor/collector owns the capability.
+
+`public_acceptance_literature_group_cli.py` independently reads every gate of
+one complete ARL original cell through the strict Source requirements. The
+registered native-preflight workflow can dispatch this diagnostic separately;
+it grants no aggregate or release acceptance.
+
+`public_acceptance_literature_group.py` groups the complete serial Advanced
+Literature Review and Literature Meta-analysis matrix cells. Each uses one
+actual literature producer followed by independently supervised capability
+readers with their own executed negative controls. Group nonce,
+Source selection, source/interpreter/model identity and original operation clock
+are bound in the invocation and worker specs. The hosted reader consumes that
+binding, follows exactly one admitted original edge, and reopens every retained
+original/consumed/model file. A blocked Meta-analysis producer can support an
+on-time completed prefix with current source and consumed evidence. Missing
+capabilities remain blocked. A failed producer invalidates its projections,
+and each reader uses only the original from its own invocation.
+
+The capability-group v2 interpreter descriptor uses `executable` and `sha256`
+for the original absolute runtime identity. It is not a repository artifact
+binding. The strict reader still checks that executable and hash against the
+actual producer process and original runtime; both generic artifact walkers
+retain their absolute-path refusals. Group v1 DATA remains retained historical
+evidence and is never rewritten or upgraded to grant current admission.
+
+
+The public_acceptance_literature_readback.py diagnostic authenticates an already
+completed ARL producer through fixed same-repository GitHub APIs. Workflow,
+producer and reader must share the exact immutable SHA. It imports the actual
+downloaded ZIP into a new read-only original directory, uses the existing
+complete artifact closure, then executes the full original group reader with
+its fresh 300-second clock. Missing bytes, unsuccessful/mixed attempts, expired
+artifacts and changed Source refuse; no providers/models or held matrix
+originals are created. Its retained report grants no aggregate/release claim.
+
+Literature auxiliary adapters use `public_acceptance_literature_diagnostics.py`
+to export every producer original before status admission. Keep failed/blocked
+receipts and request/response/execution bytes under the cell's ordinary artifact,
+with the same absolute operation deadline and stable transport bounds. Error
+summaries expose only bounded outcome/issue fields and retained bindings.
+
+Disposable Pitch pipelines obtain repository facts from the complete original
+Root as explicitly bound DATA. `public_acceptance_auxiliary_reference.py`
+admits its actual Git HEAD and Source fingerprint with `PublicReference` under
+the original auxiliary deadline, then nominates the three existing
+`TEMPLATE_PUBLIC_REFERENCE_*` fields. The copied execution source still has no
+Git metadata; the DATA root never becomes an import path. Preserve both the
+held reference's final unchanged check and Pitch's `ReferenceSession` closure.
+Missing or conflicting source custody must fail rather than use invented Git
+facts or a different SDK.
+
 The `infrastructure/project/` module provides project discovery, validation, and metadata extraction for multi-project support. This enables the template to manage multiple independent research projects within a single repository.
 
 ## Key Components
@@ -64,37 +134,49 @@ Single source of truth for which projects are public and which paths CI checks. 
 
 ### Sidecar Symlink Sync (`linking.py`)
 
-Implements the private-projects sidecar symlink sync documented in root `CLAUDE.md`. Imported by `orchestration/cli.py`; auto-runs on `run.sh` / `python -m infrastructure.orchestration` unless `TEMPLATE_SKIP_LINK_SYNC=1`.
+`orchestration/cli.py` calls the private-projects sidecar symlink sync on `run.sh`
+and `python -m infrastructure.orchestration` unless `TEMPLATE_SKIP_LINK_SYNC=1`.
+The projects guide describes the [sidecar lifecycle](../../projects/AGENTS.md#project-lifecycle).
 
 - `LIFECYCLE_LINK_DIRS: dict[str, str]` - maps private sidecar subdirs to their `projects/<subfolder>/` link targets (`working/*` → `projects/working/*`, `archive/*` → `projects/archive/*`, optional `active/*`)
 - `private_projects_root(repo_root)` - resolve the sidecar root (env `TEMPLATE_PRIVATE_PROJECTS_ROOT` or `.private_projects_root`, default sibling `../projects`)
 - `is_managed_symlink(path, private_root)` - classify a `projects/` entry as a managed sidecar symlink
 - Env vars: `TEMPLATE_PRIVATE_PROJECTS_ROOT` (root override), `TEMPLATE_SKIP_LINK_SYNC` (disable sync)
+- The `python -m infrastructure.project.linking` command, and the identical commands for `fonds/`, `rules/`, `tools/`, come from `infrastructure.core.sidecar_linking` (`build_link_sync_parser`, `run_link_sync_cli`, `print_link_sync_result`); this module supplies only `PROJECT_LINK_CONFIG` and the named wrappers.
 
 ### Exemplar Roster (`exemplar_roster.py`)
 
 - `collect_entries(repo_root)` - build `ExemplarEntry` records from each public exemplar's README (H1 title + "When to use this template" section)
 - `ExemplarEntry` - structured roster entry; backs `docs/_generated/exemplar_roster.md`
+- `scripts/docgen/exemplar_roster.py` regenerates the JSON manifest, differentiation
+  map and README routing from those same inputs. Regenerate after exemplar
+  metadata or test-file inventory changes; `--check` is an explicit maintainer
+  command, not native or release acceptance. Tests retain public manifest and
+  physical tracking boundaries without pinning generated copies or headings.
 
 ### Package Discovery and Installed Acceptance
 
 - `package_discovery.discover_import_targets(src_root)` describes static source
   import targets without executing or installing project code.
 - `installed_acceptance.run_installed_acceptance(...)` executes genuine admitted
-  root/public wheels across Python3.12–3.14 with locked transitives and declared
-  provider topology. The complete selection is78 cells; a diagnostic subset
-  cannot establish complete-matrix acceptance.
+  root/public wheels across Python 3.14/3.15 with locked transitives and declared
+  provider topology. The complete selection is 52 cells (root plus 25 exemplars
+  on 3.14 and 3.15); a diagnostic subset cannot establish complete-matrix
+  acceptance.
 - Thin gate: `scripts/gates/installed_public.py`; select each installed minor with
   repeated `--python MINOR=/absolute/env/bin/python`, nominate the candidate build
   epoch/provenance, and retain a fresh ignored evidence directory. See
-  [`docs/development/installed-wheel-matrix.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/development/installed-wheel-matrix.md).
+  [`docs/development/installed-wheel-matrix.md`](https://github.com/docxology/template/blob/main/docs/development/installed-wheel-matrix.md).
 - `copy_exemplar`/`export_exemplar` remain the canonical source/resource copying
   APIs. A source export or source-path import is distinct from installed evidence.
 - `locked_dependency_export.normalize_locked_dependency_export(metadata_root,
-  requirements)` binds a wheel-less registry requirement to the same frozen
-  scope's exact public PyPI sdist URL and original SHA256. The required hosted
-  warmers, `installed_acceptance_runtime.install_runtime`, and native installed
-  preparation share this internal transform. It preserves exact versions,
+  requirements, minor=...)` binds a registry requirement to the same frozen
+  scope's exact public PyPI sdist URL and original SHA256. A locked release is
+  nominated when it carries no wheels at all, and — with `minor` set — when none
+  of its locked wheels can install on that target interpreter (PyYAML 6.0.3
+  publishes cp314 wheels and no cp315 wheel). The required hosted warmers,
+  `installed_acceptance_runtime.install_runtime` (which forwards the cell minor),
+  and native installed preparation share this internal transform. It preserves exact versions,
   markers, extras and other requirement rows; ambiguous locks, alternate URLs,
   hash differences and linked files fail closed. Cold installation retains
   `--offline --no-config --no-build --require-hashes`. Prepare in a fresh private
@@ -112,7 +194,7 @@ Implements the private-projects sidecar symlink sync documented in root `CLAUDE.
   Whole collection, exact chunk union, actual child exits, finite deadlines,
   project output locks, and source/deliverable custody are required; skips and
   deselection cannot pass. Missing selected interpreters/test tools are blocked.
-  See [`public-runtime-matrix.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/development/public-runtime-matrix.md)
+  See [`public-runtime-matrix.md`](https://github.com/docxology/template/blob/main/docs/development/public-runtime-matrix.md)
   for setup, raw receipts, diagnostic scope, and proof boundaries.
 
 - `run_public_readiness(repo_root)` runs one isolated `stage_01_test.py`
@@ -207,7 +289,7 @@ Implements the private-projects sidecar symlink sync documented in root `CLAUDE.
 - `verify_codegraph_scope_payload(payload)` — parse CodeGraph file JSON and
   report any indexed non-template path under `projects/`.
 - Used by `scripts/maintenance/codegraph_local.py`; see
-  [`docs/guides/codegraph-local.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/guides/codegraph-local.md).
+  [`docs/guides/codegraph-local.md`](https://github.com/docxology/template/blob/main/docs/guides/codegraph-local.md).
 
 CodeGraph indexes (`.codegraph/`) are generated local state and must never be
 committed. The generated-artifact guard treats `.codegraph/*` as an offender.
@@ -271,7 +353,7 @@ timeout_sec: 1800                   # overrides PROJECT_SETUP_HOOK_TIMEOUT_SEC f
 skip_if_env: ["CI_NO_HOOKS"]        # truthy env vars that disable the hook entirely
 ```
 
-Backward-compatible: a project without `setup_hook.yaml` behaves exactly as before — the hook simply runs to completion (or times out).
+A project without `setup_hook.yaml` behaves exactly as before — the hook simply runs to completion (or times out).
 
 **Environment knobs:**
 
@@ -296,14 +378,14 @@ Backward-compatible: a project without `setup_hook.yaml` behaves exactly as befo
 ```python
 @dataclass
 class ProjectInfo:
-    name: str              # Project directory name
-    path: Path             # Absolute path to project
-    has_src: bool          # Has src/ directory
-    has_tests: bool        # Has tests/ directory
-    has_scripts: bool      # Has scripts/ directory
-    has_manuscript: bool   # Has manuscript/ directory
-    metadata: dict         # Extracted metadata
-    program: str           # Parent program directory name ("" for standalone projects)
+    name: str  # Project directory name
+    path: Path  # Absolute path to project
+    has_src: bool  # Has src/ directory
+    has_tests: bool  # Has tests/ directory
+    has_scripts: bool  # Has scripts/ directory
+    has_manuscript: bool  # Has manuscript/ directory
+    metadata: dict  # Extracted metadata
+    program: str  # Parent program directory name ("" for standalone projects)
 
     @property
     def is_valid(self) -> bool:
@@ -362,11 +444,11 @@ All projects live under typed subfolders of `projects/`. The infrastructure dist
 - **Listed** in `run.sh` interactive menu
 - **Executed** by pipeline scripts
 
-#### ❌ **Non-Rendered Subfolders (`projects/working/`, `projects/archive/`, optional legacy mirrors)**
+#### ❌ **Non-Rendered Subfolders (`projects/working/`, `projects/archive/`, optional mirrors)**
 - **NOT scanned** by `discover_projects()` (skipped via `NON_RENDERED_SUBDIRS`)
 - **NOT listed** in `run.sh` menu
 - **NOT executed** by pipeline scripts
-- **Preserved** for working, archived, or optional legacy sidecar work
+- **Preserved** for working, archived, or optional sidecar work
 
 ```python
 # discover_projects() scans projects/ and treats templates/ + optional active/ as program directories;
@@ -492,12 +574,7 @@ authors:
 
 If no configuration files found:
 ```python
-{
-    "name": "{project_directory_name}",
-    "description": "",
-    "version": "0.1.0",
-    "authors": []
-}
+{"name": "{project_directory_name}", "description": "", "version": "0.1.0", "authors": []}
 ```
 
 ## Validation Rules
@@ -626,6 +703,7 @@ Enable debug logging to see project discovery details:
 
 ```python
 import logging
+
 logging.getLogger("infrastructure.project.discovery").setLevel(logging.DEBUG)
 
 projects = discover_projects(repo_root)
@@ -637,7 +715,7 @@ projects = discover_projects(repo_root)
 
 ## Testing
 
-The module includes tests under `tests/infra_tests/project/`:
+Run the tests under `tests/infra_tests/project/` from the root of a Template checkout.
 
 ```bash
 # Run project discovery tests
@@ -657,8 +735,8 @@ uv run python -m pytest tests/infra_tests/project/ -v
 
 - [`infrastructure/core/script_discovery.py`](../core/script_discovery.py) - Analysis script discovery
 - [`infrastructure/core/files/operations.py`](../core/files/operations.py) - File operations with project support
-- [`scripts/AGENTS.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/scripts/AGENTS.md) - Generic entry point orchestrators
-- [`AGENTS.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/AGENTS.md) - system documentation
+- [`scripts/AGENTS.md`](https://github.com/docxology/template/blob/main/scripts/AGENTS.md) - Generic entry point orchestrators
+- [`AGENTS.md`](https://github.com/docxology/template/blob/main/AGENTS.md) - system documentation
 
 ## Summary
 
@@ -678,6 +756,7 @@ The `infrastructure/project/` module enables multi-project support by:
 | `installed_acceptance_runtime.py` | Locked dependency installation without editable/source provider substitution. |
 | `installed_acceptance_validation.py` | Require bound actual installed observations across every supported minor. |
 | `installed_acceptance_worker.py` | One bounded locked build and outside-source installed-wheel execution. |
+| `acceptance_payload.py` | Exact readonly payload and small isolated launcher with held physical/hash observations and closing checks; preserves original exits. |
 | `installed_domain_acceptance.py` | Functional installed execution with exported project inputs kept as data. |
 | `installed_reference_oracle.py` | Bounded current-reference recomputation, distinct from installed execution. |
 | `native_format_library_custody.py` | Bounded installed decoder file observations; hashes alone do not attest origin. |
@@ -685,10 +764,16 @@ The `infrastructure/project/` module enables multi-project support by:
 | `native_reader_runtime_custody.py` | Complete bounded native app file observations, independent of loaded-memory claims. |
 | `public_acceptance.py` | Source-bound 25-project × supported-runtime acceptance using the existing matrix. |
 | `public_acceptance_auxiliary.py` | Source-bound supervision for genuine auxiliary acceptance producers. |
+| `public_acceptance_auxiliary_bootstrap.py` | Install the Source-owned executed-code audit before auxiliary imports in genuine and portable children. |
 | `public_acceptance_auxiliary_cli.py` | Explicit CLI for source-bound auxiliary acceptance; never publishes. |
 | `public_acceptance_auxiliary_domains.py` | Concrete deterministic domain computations and independent raw-value admission. |
 | `public_acceptance_auxiliary_native.py` | Adapters for native scientific producers, retaining their complete raw facts. |
 | `public_acceptance_auxiliary_pipeline.py` | Portable custody of a genuine complete core pipeline in disposable public source. |
+| `public_acceptance_auxiliary_pipeline_environment.py` | Source-confined disposable pipeline setup and its declared environment. |
+| `public_acceptance_auxiliary_pipeline_failure.py` | Preserve failed child facts, streams and exit outcomes before positive-report validation. |
+| `public_acceptance_auxiliary_reference.py` | Admit original complete Root DATA for disposable Pitch pipelines under the original operation deadline; never import DATA. |
+| `public_acceptance_auxiliary_supervision.py` | Actual auxiliary child launch and bounded supervision using exact audited payloads. |
+| `public_acceptance_auxiliary_transfer_validation.py` | Independent confinement and envelope validation for portable sandbox evidence. |
 | `public_acceptance_auxiliary_validation.py` | Independent admission of raw auxiliary process and scientific evidence. |
 | `public_acceptance_auxiliary_worker.py` | Real source-owned auxiliary checks executed only in a supervised child. |
 | `public_acceptance_case_observer.py` | Actual Root collection metadata, without invoking fixtures or test cases. |
@@ -715,6 +800,7 @@ The `infrastructure/project/` module enables multi-project support by:
 | `public_root_census_encoding.py` | Lossless original census JSON DAG; limits and every observation remain intact. |
 | `public_root_lane_contract.py` | Exact Root v2 lane admission and source-owned pytest invocations. |
 | `public_root_lane_coverage.py` | Real in-memory coverage observations, exact source mapping and confined JSON. |
+| `public_root_lane_execution.py` | Bound independent external-fixture chunk supervision to one original clock; retain every launched result. |
 | `public_root_lane_producer.py` | Whole-budget Root v2 lane API; only original supervised outcomes can pass. |
 | `public_root_lane_readback.py` | Independently validate exact Root v2 lane processes, source policy and case reports. |
 | `public_root_lane_worker.py` | Real exact-node Root v2 execution, guarded chunks and original case outcomes. |
@@ -725,3 +811,39 @@ The `infrastructure/project/` module enables multi-project support by:
 | `public_root_runtime_producer.py` | Supervised prepared-interpreter Root v2 execution and genuine selected-interpreter readback. |
 | `public_root_runtime_readback.py` | Independent Root runtime readback in the genuinely selected interpreter; no cross-minor reconstruction. |
 | `public_root_runtime_worker.py` | One genuine full census and exact applicability units in the selected Root interpreter. |
+| `exemplar_config_contract.py` | Per-exemplar config blocks, SDK pin/source, `platform_version` and generated-copy consistency. |
+| `fork_identity.py` | Forked-copy identity: declared SDK source, author replacement and removal of the source DOI/ORCID/repository/date. |
+| `release_versions.py` | Root tag/changelog/notes/artwork identity and each exemplar's intended-versus-published version agreement. |
+
+### Auxiliary project matrix ownership
+
+`auxiliary_matrix_plan.py` owns the complete Source-derived Linux partition;
+`auxiliary_matrix_hosted.py` owns actual same-attempt API collection and the
+immutable original; `auxiliary_matrix_validation.py` closes every original
+project graph against that live authority. Each cell has one 1,800-second
+serial operation. Parallel cells change aggregate scheduling allowance.
+Never report this as success of the old global deadline. Keep Root's six
+artifacts, Darwin print and native-format originals separate, and preserve
+held contexts through candidate and fresh release handoff validation.
+
+The Source-only Active refresh observer lives in active_pipeline_diagnostics.py. It reads the actual project's literal REQUIRED_OUTPUTS registry without importing domain code, records confined phase hashes and bounded raw generated JSON/compiled sections, and invokes genuine project validators under the nominated interpreter with physical-source checks. Missing, malformed, oversized, linked, and foreign-source observations remain unavailable; diagnostic records grant no acceptance. Run it as python -m infrastructure.project.active_pipeline_diagnostics with the selected project src and current Root on PYTHONPATH.
+
+
+`public_root_policy_census.py` composes the existing original canonical census,
+same-environment family ledger and optional existing draft author. Review
+classifications are exhaustive Source JSON with exact module/family/source and
+member/fixture-observation hashes; the helper only binds the fresh census
+identities into new decision DATA. Only canonical Linux 3.14 emits a draft;
+other supported targets independently collect and check the same template.
+Neither collection nor a draft installs policy or grants runtime/release acceptance.
+
+### Portable project measurement owner
+
+`public_acceptance_pipeline_measurement.py` owns byte-complete portable
+measurement custody. Preserve actual Stage 01 executor-held anchor capture, the
+measurement v2 project-coordinate schema, exact canonical export inventories and
+full independent callback/coverage readback. All declared receipts, report and
+database bytes must survive before the disposable producer disappears.
+`public_acceptance_auxiliary_pipeline.py` derives child/spec/bootstrap/stream
+coordinates from the Source-bound portable artifact cell; keep supervisor v3,
+Root public path policy and generic graph rules intact.

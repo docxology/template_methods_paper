@@ -1,5 +1,6 @@
 """Web/HTML rendering module."""
 
+import hashlib
 import os
 import re
 import secrets
@@ -12,12 +13,18 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from infrastructure.core.exceptions import RenderingError
+from infrastructure.rendering._paper_frontmatter import PaperLayout, admit_paper_layout
+from infrastructure.rendering._paper_frontmatter_render import place_frontmatter_html
 from infrastructure.core.files.secure_write import atomic_write_text_confined
 from infrastructure.core.logging.constants import BANNER_WIDTH
 from infrastructure.core.logging.utils import get_logger
 from infrastructure.rendering._bibliography import pandoc_bibliography_args, resolve_bibliography
+from infrastructure.rendering._pdf_mermaid import _MERMAID_BLOCK_RE
+from infrastructure.rendering._web_mermaid_source import web_mermaid_parser_arguments
+from infrastructure.rendering._web_mermaid_writer import prepare_web_mermaid_writer
 from infrastructure.rendering.manuscript_composition import write_manuscript_composition
-from infrastructure.rendering._pandoc_filters import formalism_filter_args
+from infrastructure.rendering._pandoc_filters import combined_html_lua_filters, formalism_filter_args
+from infrastructure.rendering._untrusted_web import PreparedWeb, prepare_web_sources, render_prepared_web
 from infrastructure.rendering.config import RenderingConfig
 from infrastructure.rendering.combined_native_commands import html_combined_command, html_metadata_arguments
 from infrastructure.rendering.native_render_custody import native_render_custody
@@ -27,6 +34,13 @@ from infrastructure.rendering._web_markdown_preprocess import (
     html_safe_markdown,
     html_theorem_blocks,
 )
+from infrastructure.rendering._web_source_context import (
+    WEB_PAPER_SOURCE_ALGORITHM,
+    WEB_SOURCE_ALGORITHM,
+    compose_web_source_context,
+    split_canonical_html,
+)
+from infrastructure.transmission.transmission_bookends import is_transmission_bookend
 
 logger = get_logger(__name__)
 
@@ -46,12 +60,14 @@ class WebRenderer:
     def render(self, source_file: Path) -> Path:
         """Render markdown to HTML."""
         output_dir = Path(self.config.web_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
         output_file = self._output_file_for_source(source_file)
         profile = self.config.security()
+        if profile.untrusted:
+            prepared = prepare_web_sources(Path(self.config.manuscript_dir), (source_file,), bibliographies=False)
+            return render_prepared_web(self.config, prepared, (output_file,))
         profile.validate_output(output_file)
         profile.validate_source(source_file)
+        profile.prepare_output_directory(output_dir)
 
         # Apply the same web-only markdown pass used for the combined build so
         # per-section HTML resolves Pandoc ``[@key]`` citations and raw-LaTeX
@@ -86,12 +102,8 @@ class WebRenderer:
                 str(render_target),
                 "--standalone",
                 f"--mathjax={_MATHJAX_URL}",
-                # A per-section page is rendered alone, so numbering here is
-                # section-local: correct for the section that declares the blocks
-                # (manuscripts keep them together), and unresolvable for a reference
-                # made from a different section, which the filter then leaves visible
-                # and reports. The combined ``index.html`` is the authoritative HTML
-                # edition and numbers the whole document.
+                # This API renders a standalone source. Final project pages are
+                # replaced from the globally resolved combined edition below.
                 *formalism_filter_args(),
             ]
 
@@ -135,14 +147,23 @@ class WebRenderer:
                 ) from e
 
     def _output_file_for_source(self, source_file: Path) -> Path:
-        """Return a collision-resistant HTML path for an individual section."""
+        """Bind nested and sanitized section names to their complete Source path."""
         output_dir = Path(self.config.web_dir)
-        parent_name = source_file.parent.name
-        if parent_name and parent_name not in {".", ""}:
-            raw_stem = f"{parent_name}__{source_file.stem}"
-        else:
-            raw_stem = source_file.stem
-        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "-", raw_stem).strip("-._") or source_file.stem
+        source = Path(os.path.abspath(source_file))
+        manuscript = Path(os.path.abspath(self.config.manuscript_dir))
+        try:
+            identity = source.relative_to(manuscript)
+            nested = len(identity.parts) > 1
+        except ValueError:
+            identity = source
+            nested = True
+        parent_name = source.parent.name
+        raw_stem = f"{parent_name}__{source.stem}" if parent_name else source.stem
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "-", raw_stem).strip("-._") or "section"
+        if nested or safe_stem != raw_stem:
+            # The reserved separator cannot occur in an unhashed safe name.
+            digest = hashlib.sha256(identity.as_posix().encode("utf-8")).hexdigest()
+            safe_stem = f"{safe_stem[:160]}~{digest}"
         return output_dir / f"{safe_stem}.html"
 
     def render_combined(
@@ -150,6 +171,8 @@ class WebRenderer:
         source_files: list[Path],
         manuscript_dir: Path,
         project_name: str = "project",
+        *,
+        paper_layout: PaperLayout | None = None,
     ) -> Path:
         """Render multiple markdown files as a combined HTML document.
 
@@ -167,6 +190,15 @@ class WebRenderer:
         Raises:
             RenderingError: If combination or rendering fails
         """
+        if self.config.security().untrusted:
+            if paper_layout is not None:
+                raise RenderingError("Untrusted HTML does not admit an authored paper layout")
+            prepared = prepare_web_sources(manuscript_dir, tuple(source_files), bibliographies=True)
+            return self._render_untrusted_combined(prepared)
+
+        layout = admit_paper_layout(manuscript_dir, tuple(source_files), paper_layout)
+        source_files = list(layout.complete)
+
         logger.info("\n" + "=" * BANNER_WIDTH)
         logger.info("COMBINED HTML RENDERING")
         logger.info("=" * BANNER_WIDTH)
@@ -180,25 +212,32 @@ class WebRenderer:
         logger.info("=" * BANNER_WIDTH + "\n")
 
         output_dir = Path(self.config.web_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
         output_file = output_dir / "index.html"
         profile = self.config.security()
         profile.validate_output(output_file)
         for source_file in source_files:
             profile.validate_source(source_file)
+        profile.prepare_output_directory(output_dir)
 
-        # Remove existing output file to ensure fresh generation
+        # Capture the existing page's mode before removing it so the
+        # replacement preserves restrictive permissions (e.g. 0600).
+        existing_mode: int | None = None
         if output_file.exists():
+            existing_mode = stat.S_IMODE(output_file.stat().st_mode)
             output_file.unlink()
             logger.debug(f"Removed existing output file: {output_file.name}")
 
-        # Combine markdown files
+        # Boundaries carry source ownership through the one canonical global
+        # formalism/Crossref/citeproc run; they do not resolve references.
         combined_md = output_dir / "_combined_manuscript.md"
-        combined_content = self._html_safe_markdown(
-            self._combine_markdown_files(source_files),
-            render_citations=False,
-        )
+        try:
+            source_bodies = tuple(source.read_bytes() for source in source_files)
+            combined_content = self._html_safe_markdown(
+                compose_web_source_context(source_bodies, len(layout.frontmatter)),
+                render_citations=False,
+            )
+        except (OSError, UnicodeError) as exc:
+            raise RenderingError("Failed to prepare complete HTML manuscript") from exc
         atomic_write_text_confined(output_dir, combined_md, combined_content)
         logger.debug(f"Combined markdown written to: {combined_md} ({len(combined_content)} characters)")
         write_manuscript_composition(
@@ -206,24 +245,18 @@ class WebRenderer:
             project_name,
             source_files,
             combined_md,
+            algorithm=WEB_PAPER_SOURCE_ALGORITHM if layout.frontmatter else WEB_SOURCE_ALGORITHM,
         )
 
         # Build pandoc command for HTML conversion
         figures_dir = Path(self.config.figures_dir)
-        lua_filter = Path(__file__).parent / "convert_latex_images.lua"
 
         # The combined page is the authoritative HTML edition; publish the
         # pandoc output by rename from an exclusive temporary target.
         render_target = output_dir / f".{output_file.stem}.{secrets.token_hex(12)}.html.tmp"
         metadata = self._pandoc_metadata_args(manuscript_dir)
-        resource_paths = [path for path in (manuscript_dir, figures_dir) if path.exists()]
-        lua_filters = [lua_filter] if lua_filter.exists() else []
-        formalism = formalism_filter_args()
-        if len(formalism) != 2 or formalism[0] != "--lua-filter":
-            raise ValueError("combined HTML requires the exact Source formalism filter role")
-        lua_filters.append(Path(formalism[1]))
-
         crossref = shutil.which("pandoc-crossref")
+        lua_filters = combined_html_lua_filters(Path(__file__).parent, has_crossref=crossref is not None)
         if crossref:
             logger.info("Using pandoc-crossref at %s for combined HTML", crossref)
         else:
@@ -236,9 +269,42 @@ class WebRenderer:
         # The existing bibliography selector preserves ordered, unique, existing paths.
         bibliography_arguments = pandoc_bibliography_args(bibliographies)
         selected_bibliographies = [Path(value.removeprefix("--bibliography=")) for value in bibliography_arguments]
+        custody = native_render_custody("native-origin rendering lacks its actual independently admitted Source owner")
+        options = subprocess_options(profile, 600)
+        asts: tuple[bytes, bytes] | None = None
+        if _MERMAID_BLOCK_RE.search(combined_content):
+            if custody is not None:
+                asts = custody.web_mermaid_parser_launcher()(combined_md)
+            else:
+                try:
+                    canonical_args, positioned_args = web_mermaid_parser_arguments()
+                    parser_options = subprocess_options(profile, 60)
+                    parser_input = combined_content.encode()
+                    asts = (
+                        subprocess.run(
+                            [self.config.pandoc_path, *canonical_args],
+                            input=parser_input,
+                            check=True,
+                            capture_output=True,
+                            **parser_options,
+                        ).stdout,
+                        subprocess.run(
+                            [self.config.pandoc_path, *positioned_args],
+                            input=parser_input,
+                            check=True,
+                            capture_output=True,
+                            **parser_options,
+                        ).stdout,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    logger.warning("Inline Mermaid source retained in HTML because the Pandoc source parse failed")
+        writer_md = prepare_web_mermaid_writer(
+            combined_md, combined_content, manuscript_dir, figures_dir, asts, native=custody is not None
+        )
+        resource_paths = [path for path in (manuscript_dir, figures_dir) if path.exists()]
         cmd = html_combined_command(
             self.config.pandoc_path,
-            combined_md,
+            writer_md,
             render_target,
             _MATHJAX_URL,
             metadata,
@@ -249,19 +315,15 @@ class WebRenderer:
         )
 
         logger.info("Converting combined markdown to HTML...")
-        logger.debug(f"Combined markdown file: {combined_md}")
+        logger.debug(f"Combined markdown file: {writer_md}")
 
         try:
-            custody = native_render_custody(
-                "native-origin rendering lacks its actual independently admitted Source owner"
-            )
-            options = subprocess_options(profile, 600)
             if custody is None or not custody.pandoc_launcher()(
-                cmd, combined_md, source_files, writer="html", environment=options["env"]
+                cmd, writer_md, source_files, writer="html", environment=options["env"], web_source=combined_md
             ):
                 subprocess.run(cmd, check=True, capture_output=True, text=True, **options)
-            if output_file.exists():
-                os.chmod(render_target, stat.S_IMODE(output_file.stat().st_mode))
+            if existing_mode is not None:
+                os.chmod(render_target, existing_mode)
             try:
                 os.replace(render_target, output_file)
             except OSError as exc:
@@ -291,6 +353,29 @@ class WebRenderer:
             ) from e
         finally:
             render_target.unlink(missing_ok=True)
+
+        # Publish each final section from the actual resolved global HTML, not
+        # a second local parse or a guessed reference-label substitution.
+        canonical_html, section_html = split_canonical_html(output_file.read_text(encoding="utf-8"), source_bodies)
+        atomic_write_text_confined(output_dir, output_file, canonical_html)
+        for source_file, content in zip(source_files, section_html, strict=True):
+            if is_transmission_bookend(source_file):
+                continue
+            section_file = self._output_file_for_source(source_file)
+            profile.validate_output(section_file)
+            mode = stat.S_IMODE(section_file.stat().st_mode) if section_file.exists() else 0o644
+            atomic_write_text_confined(output_dir, section_file, content, mode=mode)
+            self._harden_mathjax_script(section_file, asset_mode=self.config.web_asset_mode)
+            self._embed_favicon(section_file)
+            self._embed_css(section_file)
+            self._normalize_figure_paths_in_file(section_file)
+            self._enhance_accessibility(
+                section_file,
+                language=self._manuscript_language(manuscript_dir),
+                registry_path=figures_dir / "figure_registry.json",
+            )
+            self._add_full_resolution_figure_links(section_file)
+            self._add_responsive_image_variants(section_file)
 
         # Embed CSS styling in the generated HTML
         if output_file.exists():
@@ -322,8 +407,29 @@ class WebRenderer:
                     )
             logger.info(f"✓ Embedded CSS styling in {output_file.name}")
 
+        if layout.frontmatter:
+            place_frontmatter_html(output_file, layout)
+        web_postprocess.resolve_split_page_fragments(
+            output_file,
+            tuple(self._output_file_for_source(source_file) for source_file in source_files),
+        )
         logger.info(f"✅ Generated combined HTML: {output_file.name}")
         return output_file
+
+    def _render_untrusted_combined(
+        self, prepared: PreparedWeb, *, project_anchor: tuple[Path, tuple[int, int]] | None = None
+    ) -> Path:
+        outputs = tuple(
+            None if is_transmission_bookend(source) else self._output_file_for_source(source)
+            for source, _ in prepared.sources
+        )
+        return render_prepared_web(
+            self.config,
+            prepared,
+            outputs,
+            index=Path(self.config.web_dir) / "index.html",
+            project_anchor=project_anchor,
+        )
 
     @staticmethod
     def _pandoc_metadata_args(manuscript_dir: Path) -> list[str]:
@@ -350,99 +456,6 @@ class WebRenderer:
         if not isinstance(metadata, dict):
             return "en"
         return str(metadata.get("language") or "en")
-
-    def _combine_markdown_files(self, source_files: list[Path]) -> str:
-        """Combine multiple markdown files into one.
-
-        Args:
-            source_files: List of markdown files in order
-
-        Returns:
-            Combined markdown content
-
-        Raises:
-            RenderingError: If any file cannot be read or contains invalid content
-        """
-        combined_parts = []
-
-        for i, md_file in enumerate(source_files):
-            try:
-                # Read with explicit UTF-8 encoding and error handling
-                content = md_file.read_text(encoding="utf-8", errors="strict")
-
-                # Validate file ends with newline for proper spacing
-                if not content.endswith("\n"):
-                    content += "\n"
-
-                # Strip trailing whitespace from each file to avoid double newlines
-                # But preserve a single trailing newline
-                content = content.rstrip() + "\n"
-
-                # Add file content
-                combined_parts.append(content)
-
-                # Add section separator between sections (only if not the last file)
-                # For HTML, we use a horizontal rule instead of LaTeX \newpage
-                if i < len(source_files) - 1:
-                    combined_parts.append("\n---\n\n")
-
-            except UnicodeDecodeError as e:
-                raise RenderingError(
-                    f"Failed to read markdown file (encoding error): {md_file.name}",
-                    context={
-                        "file": str(md_file),
-                        "error": str(e),
-                        "position": i + 1,
-                        "total_files": len(source_files),
-                    },
-                    suggestions=[
-                        f"Check file encoding: {md_file}",
-                        "Ensure file is UTF-8 encoded",
-                        "Remove any non-UTF-8 characters from the file",
-                    ],
-                ) from e
-            except OSError as e:
-                raise RenderingError(
-                    f"Failed to read markdown file: {md_file.name}",
-                    context={
-                        "file": str(md_file),
-                        "error": str(e),
-                        "position": i + 1,
-                        "total_files": len(source_files),
-                    },
-                    suggestions=[
-                        f"Verify file exists and is readable: {md_file}",
-                        "Check file permissions",
-                        "Ensure file is valid markdown",
-                    ],
-                ) from e
-
-        # Join with newlines, ensuring proper spacing
-        combined = "\n\n".join(combined_parts)
-
-        # Ensure the combined content starts cleanly (no leading whitespace issues)
-        combined = combined.lstrip("\n\r")
-
-        # Validate that the combined markdown is not empty
-        if not combined.strip():
-            raise RenderingError(
-                "Combined markdown is empty",
-                context={
-                    "source_files": [str(f) for f in source_files],
-                    "file_count": len(source_files),
-                },
-                suggestions=[
-                    "Verify that all source markdown files contain content",
-                    "Check file permissions and encoding",
-                ],
-            )
-
-        # Remove BOM if present (UTF-8 BOM is \ufeff)
-        if combined.startswith("\ufeff"):
-            logger.warning("Removing UTF-8 BOM from combined markdown")
-            combined = combined[1:]
-
-        return combined
 
     @classmethod
     def _html_safe_markdown(

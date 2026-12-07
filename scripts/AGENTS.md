@@ -26,7 +26,7 @@ flowchart LR
     SC --> MA[methods_analysis.py<br/>compile + validate + export + figure]
     SC --> GMV[z_generate_manuscript_variables.py<br/>TOKEN resolution]
     SC --> API[generate_api_docs.py<br/>glossary index]
-    SC --> DOCS[AGENTS.md]
+    SC --> DOCS[AGENTS.md · README.md · CONVENTIONS.md]
 
     classDef d fill:#0f172a,stroke:#0f172a,color:#fff
     classDef code fill:#1e3a8a,stroke:#0f172a,color:#fff
@@ -39,9 +39,9 @@ flowchart LR
 ## Usage
 
 ```bash
-# From the standalone working checkout with the quickstart environment
-uv run --no-sync python scripts/methods_analysis.py
-uv run --no-sync python scripts/z_generate_manuscript_variables.py
+# From the monorepo root
+uv run python projects/templates/template_methods_paper/scripts/methods_analysis.py
+uv run python projects/templates/template_methods_paper/scripts/z_generate_manuscript_variables.py
 ```
 
 `methods_analysis.py`:
@@ -51,8 +51,8 @@ uv run --no-sync python scripts/z_generate_manuscript_variables.py
 2. Runs all four staged validation gates per method (`run_all_gates`) and
    tallies a gate report.
 3. Deterministically compiles each validated method to a `Plan`
-   (`compile_method`) and exports it as worklist Markdown, CSV, Mermaid, and
-   formatted JSON.
+   (`compile_method`) and exports it as worklist markdown, CSV, Mermaid, and
+   canonical JSON.
 4. Writes a per-method `compiled_plans.json` summary consumed by
    `src/template_methods_paper/manuscript_variables.py`.
 5. Demonstrates a provenance hash-chain (`append_record`/`verify_chain`)
@@ -76,7 +76,7 @@ uv run --no-sync python scripts/z_generate_manuscript_variables.py
 
 | Function | Role |
 | --- | --- |
-| `main()` | Reads `docs/manuscript/config.yaml` and `output/data`/`output/reports` artifacts via `template_methods_paper.manuscript_variables.generate_variables`, writes `output/data/manuscript_variables.json`, and injects every `{{TOKEN}}` via `infrastructure.rendering.manuscript_injection.write_resolved_manuscript_tree`. `--allow-draft` permits `N/A` fallbacks before `methods_analysis.py` has run. |
+| `main()` | Reads `manuscript/config.yaml` and `output/data`/`output/reports` artifacts via `template_methods_paper.manuscript_variables.generate_variables`, writes `output/data/manuscript_variables.json`, and injects every `{{TOKEN}}` via `infrastructure.rendering.manuscript_injection.write_resolved_manuscript_tree`. `--allow-draft` permits `N/A` fallbacks before `methods_analysis.py` has run. |
 
 All DSL logic is in `src/template_methods_paper/methods_dsl/`; these scripts only orchestrate. Tested
 by [`../tests/test_methods_analysis_script.py`](../tests/test_methods_analysis_script.py),
@@ -97,7 +97,7 @@ which runs `run_methods_analysis()` against a temporary output root.
 
 ## See Also
 
-- [docs/scripts.md](../docs/scripts.md) — Quick reference.
-- [docs/script_conventions.md](../docs/script_conventions.md) — Thin-orchestrator rules and the headless
+- [README.md](README.md) — Quick reference.
+- [CONVENTIONS.md](CONVENTIONS.md) — Thin-orchestrator rules and the headless
   plotting pattern.
 - [../src/AGENTS.md](../src/AGENTS.md) — Library API the scripts call.

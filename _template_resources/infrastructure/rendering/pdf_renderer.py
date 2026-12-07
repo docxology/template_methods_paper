@@ -10,6 +10,8 @@ from pathlib import Path
 import yaml
 
 from infrastructure.core.exceptions import RenderingError
+from infrastructure.rendering._paper_frontmatter import PaperLayout, admit_paper_layout
+from infrastructure.rendering._paper_frontmatter_render import place_frontmatter_latex
 from infrastructure.core.logging.constants import BANNER_WIDTH
 from infrastructure.core.logging.utils import get_logger
 from infrastructure.rendering._pdf_combined_pandoc import build_pandoc_tex_command, run_pandoc_conversion
@@ -91,11 +93,11 @@ class PDFRenderer:
         For this implementation, we focus on LaTeX compilation.
         """
         if source_file.suffix == ".tex":
-            self.config.security().validate_source(source_file)
             return compile_latex(
                 source_file,
                 Path(self.config.pdf_dir),
                 compiler=self.config.latex_compiler,
+                security_profile=self.config.security(),
             )
 
         # Use Markdown rendering for .md files
@@ -120,13 +122,15 @@ class PDFRenderer:
         Raises:
             RenderingError: If Pandoc rendering fails
         """
-        output_dir = Path(self.config.pdf_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        output_file = output_dir / (output_name or f"{source_file.stem}.pdf")
         profile = self.config.security()
+        if profile.untrusted:
+            raise RenderingError("Untrusted PDF rendering requires an operating-system filesystem sandbox")
+
+        output_dir = Path(self.config.pdf_dir)
+        output_file = output_dir / (output_name or f"{source_file.stem}.pdf")
         profile.validate_output(output_file)
         profile.validate_source(source_file)
+        profile.prepare_output_directory(output_dir)
 
         # Build resource paths to help pandoc find figures
         resource_paths = []
@@ -189,6 +193,8 @@ class PDFRenderer:
         source_files: list[Path],
         manuscript_dir: Path,
         project_name: str = "project",
+        *,
+        paper_layout: PaperLayout | None = None,
     ) -> Path:
         """Render multiple markdown files as a combined PDF.
 
@@ -205,6 +211,12 @@ class PDFRenderer:
         Raises:
             RenderingError: If combination or rendering fails
         """
+
+        if self.config.security().untrusted:
+            raise RenderingError("Combined PDF rendering requires the trusted-local profile")
+
+        layout = admit_paper_layout(manuscript_dir, tuple(source_files), paper_layout)
+        source_files = list(layout.complete)
 
         logger.info("\n" + "=" * BANNER_WIDTH)
         logger.info("COMBINED MANUSCRIPT RENDERING")
@@ -223,10 +235,6 @@ class PDFRenderer:
 
         project_basename = Path(project_name).name
         output_file = output_dir / f"{project_basename}_combined.pdf"
-        profile = self.config.security()
-        for source_file in source_files:
-            profile.validate_source(source_file)
-        profile.validate_output(output_file)
 
         project_config, project_config_file = _load_render_config(manuscript_dir)
         tagged_pdf, language = _pdf_tagging_options(manuscript_dir)
@@ -243,11 +251,6 @@ class PDFRenderer:
                 },
             )
 
-        # Remove existing output file to ensure fresh compilation
-        if output_file.exists():
-            output_file.unlink()
-            logger.debug(f"Removed existing output file: {output_file.name}")
-
         # All manuscript *.bib files: pre-render citation gate unions them when
         # bib_file=None; LaTeX/BibTeX use \bibliography{stem1,stem2,...}.
         bib_paths = discover_manuscript_bib_paths(manuscript_dir)
@@ -260,6 +263,7 @@ class PDFRenderer:
         combined_content = combine_manuscript_markdown_sections(
             source_files,
             section_breaks=rendering_options["section_breaks"],
+            paper_layout=layout,
         )
 
         # Write combined markdown atomically. Any failure (disk full, encoding
@@ -326,7 +330,13 @@ class PDFRenderer:
         # Step 6: Inject preamble and title page
         config_path = manuscript_dir / "config.yaml"
         bookends_enabled = transmission_bookends_enabled(config_path) if config_path.is_file() else False
-        tex_content = inject_latex_preamble(tex_content, manuscript_dir, skip_title_page=bookends_enabled)
+        tex_content = inject_latex_preamble(
+            tex_content, manuscript_dir, skip_title_page=bookends_enabled, paper_frontmatter=bool(layout.frontmatter)
+        )
+        if layout.frontmatter:
+            tex_content = place_frontmatter_latex(
+                tex_content, layout, rendering_options["front_matter_figure_height_fraction"]
+            )
 
         # Step 7: Inject bibliography
         tex_content = inject_bibliography(

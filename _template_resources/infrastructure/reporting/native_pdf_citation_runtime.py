@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
 import shutil
 import time
@@ -19,6 +20,7 @@ from infrastructure.core.files.secure_write import (
     atomic_write_bytes_confined,
     read_bytes_confined,
 )
+from infrastructure.core.pipeline.fingerprint_files import anchored_parent, digest_file
 from infrastructure.core.pipeline.fingerprints import canonical_digest
 from infrastructure.project.public_acceptance_evidence import write_json
 from infrastructure.reporting.native_format_acceptance_checks import (
@@ -38,32 +40,38 @@ from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
 if TYPE_CHECKING:
     from infrastructure.reporting.native_tool_process import NativeLiveToolProcess
     from typing import Callable
+    from infrastructure.reporting.native_crossref_pair import SourceCrossrefPair
     from infrastructure.reporting.native_loader_observation import NativeLoaderObservation
 
 DEPENDENCY_SCHEMA = "template-native-citation-dependency-observation-v1"
 EXECUTABLE_SCHEMA = "template-native-executable-observation-v1"
+NATIVE_OBSERVATION_CEILING_SECONDS = 600.0
 
 
 def budget(deadline: float) -> float:
-    """Use the caller's original clock and the existing native child ceiling."""
+    """Use the caller's original clock and the shared native observation ceiling."""
     if type(deadline) not in {int, float} or not math.isfinite(deadline):
         raise ValueError("citation observation requires an original finite deadline")
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("citation observer exhausted its original finite deadline")
-    return min(remaining, 120)
+    return min(remaining, NATIVE_OBSERVATION_CEILING_SECONDS)
 
 
 def file_observation(path: Path) -> dict[str, Any]:
-    """Observe installed dependency bytes through confined no-follow reads."""
+    """Observe exact dependency versions through freshly confined no-follow paths."""
     selected = path.resolve(strict=True)
-    content = read_bytes_confined(selected.parent, selected, max_bytes=512 * 1024 * 1024)
-    return {
-        "path": str(selected),
-        "name": selected.name,
-        "sha256": hashlib.sha256(content).hexdigest(),
-        "bytes": len(content),
-    }
+    with anchored_parent(selected) as parent:
+        if parent is None:
+            raise FileNotFoundError(selected)
+        observed = os.stat(selected.name, dir_fd=parent, follow_symlinks=False)
+        digest = digest_file(selected, parent, selected.name, observed, max_bytes=512 * 1024 * 1024)
+        return {
+            "path": str(selected),
+            "name": selected.name,
+            "sha256": digest,
+            "bytes": observed.st_size,
+        }
 
 
 class CitationRuntime:
@@ -103,6 +111,24 @@ class CitationRuntime:
         if any(file_observation(path) != row for path, row in self.inputs.items()):
             raise ValueError("citation source/private input changed during original observation")
 
+    def _crossref_timing(self, purpose: str, phase: str) -> None:
+        """Retain a bounded timing marker for a fixed Crossref call site."""
+        if purpose not in {"crossref-filter-version", "crossref-filter-json", "baseline-crossref-filter-json"}:
+            return
+        observed = time.monotonic()
+        if observed >= self.deadline:
+            return
+        write_json(
+            self.root,
+            self.directory / f"{purpose}-timing-{phase}.json",
+            {
+                "schema_version": "template-crossref-timing-v1",
+                "phase": phase,
+                "observed_monotonic": observed,
+                "original_deadline_monotonic": self.deadline,
+            },
+        )
+
     def tool(
         self,
         name: str,
@@ -115,6 +141,7 @@ class CitationRuntime:
         loader: NativeLoaderObservation | None = None,
         cwd: Path | None = None,
         phase_deadline: float | None = None,
+        _crossref_pair: SourceCrossrefPair | None = None,
         preserve_nominated_launcher: bool = False,
     ) -> dict[str, Any]:
         """Retain direct native OS custody and notify its actual Source owner."""
@@ -123,7 +150,28 @@ class CitationRuntime:
             current_native_producer_operation,
         )
 
-        operation_deadline = min(self.deadline, time.monotonic() + 120.0)
+        producer = current_native_producer_operation()
+        observation_ceiling = NATIVE_OBSERVATION_CEILING_SECONDS
+        if _crossref_pair is not None:
+            from infrastructure.reporting.native_crossref_pair import SourceCrossrefPair
+
+            if (
+                type(_crossref_pair) is not SourceCrossrefPair
+                or producer is None
+                or _crossref_pair.owner is not producer
+                or producer.run_id != self.run_id
+                or producer.deadline != self.deadline
+                or name != "pandoc"
+                or phase_deadline != _crossref_pair.deadline
+                or (purpose, loader)
+                not in (
+                    ("baseline-" + _crossref_pair.parent_loader.purpose, None),
+                    (_crossref_pair.parent_loader.purpose, _crossref_pair.parent_loader),
+                )
+            ):
+                raise ValueError("paired Pandoc clock requires the genuine Source qualification role")
+            observation_ceiling = _crossref_pair.observation_ceiling_seconds
+        operation_deadline = min(self.deadline, time.monotonic() + observation_ceiling)
         if phase_deadline is not None:
             budget(phase_deadline)
             if phase_deadline > operation_deadline:
@@ -147,12 +195,14 @@ class CitationRuntime:
                 raise ValueError("citation stdin must be a genuine runtime-frozen original input")
             if stdin_path not in input_paths:
                 input_paths = (*input_paths, stdin_path)
+        self._crossref_timing(purpose, "tool-input-verification")
         self.unchanged()
-        producer = current_native_producer_operation()
         if self.on_original_tool is not None and producer is None:
             raise ValueError("citation original callback requires the actual live Source owner before launch")
         if producer is not None:
+            self._crossref_timing(purpose, "tool-owner-verification")
             producer.verify(SnapshotReader(self.root), run_id=self.run_id, deadline=self.deadline)
+        self._crossref_timing(purpose, "tool-executable-and-input-admission")
         selected = shutil.which(name, path=self.env.get("PATH"))
         if not selected:
             raise NativeToolUnavailable(f"{name} is not installed in the selected citation environment")
@@ -174,6 +224,7 @@ class CitationRuntime:
                     },
                 }
             )
+        self._crossref_timing(purpose, "tool-native-launch")
         if time.monotonic() >= operation_deadline:
             raise TimeoutError("citation tool Source admission exhausted its existing native ceiling")
         result = run_native_tool_process(
@@ -252,12 +303,15 @@ class CitationRuntime:
                 "sha256": process.sha256,
             },
         }
-        self.unchanged()
+        budget(self.deadline)
         extra_after = [file_observation(path) for path in input_paths]
-        payload["input_observations_after"] = [
-            *[file_observation(path) for path in self.inputs],
-            *extra_after,
-        ]
+        inputs_after = []
+        for path, expected in self.inputs.items():
+            actual = file_observation(path)
+            if actual != expected:
+                raise ValueError("citation source/private input changed during original observation")
+            inputs_after.append(actual)
+        payload["input_observations_after"] = [*inputs_after, *extra_after]
         if set(payload) != CITATION_TOOL_FIELDS:
             raise ValueError("citation ToolAPI differs from the exact shared original fieldset")
         binding = write_json(self.root, self.directory / f"{purpose}.json", payload)
@@ -296,7 +350,7 @@ class CitationRuntime:
                 f"{payload['diagnostic'] or payload['stderr'] or payload['stdout']}"
             )
         self.unchanged()
-        if producer is not None:
+        if producer is not None and self.on_original_tool is not None:
             producer.verify(SnapshotReader(self.root), run_id=self.run_id, deadline=self.deadline)
         if time.monotonic() >= operation_deadline:
             raise TimeoutError("citation original ToolAPI/callback retention exceeded its existing tool clock")

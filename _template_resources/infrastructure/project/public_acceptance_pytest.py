@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from infrastructure.core.testing.pytest_scratch import external_pytest_scratch
+
 from infrastructure.project.public_acceptance_dependencies import MissingRuntimeProvider, capture_runtime_providers
 from infrastructure.project.public_acceptance_cases import PYTEST_SPEC_SCHEMA, project_python_hashes, pytest_command
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
@@ -97,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     admitted_scope = spec.get("scope")
     if not isinstance(admitted_scope, str):
         raise ValueError("pytest execution spec requires its stable source scope")
+    if admitted_scope == "root":
+        raise ValueError("Root execution requires its complete case-policy worker")
     resolved = RuntimeScope(root, admitted_scope)
     if resolved.base != project:
         raise ValueError("pytest source scope differs from its admitted execution base")
@@ -118,7 +122,6 @@ def main(argv: list[str] | None = None) -> int:
     hashes_after: dict[str, str] = {}
     scope = resolved.name
     try:
-        resolved.require_case_policy(reader)
         selectors, timeout, collect = spec.get("selectors"), spec.get("test_timeout_seconds"), spec.get("collect")
         if (
             spec.get("schema_version") != PYTEST_SPEC_SCHEMA
@@ -171,7 +174,10 @@ def main(argv: list[str] | None = None) -> int:
             args.receipt.parent / (args.receipt.stem + "-dependencies"),
             retain_metadata=True,
         )
-        original_exit = int(pytest.main(pytest_args, plugins=[observer]))
+        with external_pytest_scratch(root, token=spec["nonce"]) as scratch:
+            original_exit = int(
+                pytest.main([*pytest_args, "--basetemp=" + str(scratch / "fixtures")], plugins=[observer])
+            )
         exit_code = original_exit
         after, _ = capture_runtime_providers(root, providers, args.receipt.parent, retain_metadata=False)
         if before != after:

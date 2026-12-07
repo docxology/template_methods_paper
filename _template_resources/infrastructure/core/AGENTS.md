@@ -14,6 +14,10 @@ The Core module provides fundamental foundation utilities used across the entire
 - Module-specific exceptions (Literature, LLM, Rendering, Publishing)
 - Exception utility functions for context formatting
 
+**_optional_deps.py**
+- Own optional-provider loading centrally; psutil-only callers must not eagerly import NumPy.
+- Resolve `np` on demand to the actual provider or existing `ImportError` absence result; preserve the public exports and unknown-attribute errors.
+
 **logging/utils.py**
 - Unified Python logging with consistent formatting
 - Environment-based configuration (LOG_LEVEL 0-3)
@@ -76,8 +80,9 @@ The Core module provides fundamental foundation utilities used across the entire
 - Health status reporting
 
 **health.py** / **health_gates.py**
-- Unified repository health check entry point (`uv run python -m infrastructure.core.health`)
+- Unified repository health check entry point (`uv run --no-sync python -m infrastructure.core.health`)
 - `health_gates.build_gate_specs` owns the gate argv table; `health.py` re-exports it and runs the CLI
+- Every gate uses the selected prepared `sys.executable`; module tools run with `-m`. Health execution never installs or reconciles dependencies in the shared runtime.
 - Aggregates every per-CLI quality gate (mypy, ruff, ruff-format, bandit, no-mocks, `__all__` audit, docs-lint, stage-table & api-reference idempotence, architecture-overview presence) into a single typed `HealthReport`
 - Subprocess-only orchestrator — exit code is the sole pass/fail signal; stdout/stderr captured for diagnostics only
 - `--json` for machine-readable output (consumed by CI artefact upload), `--gates=<names>` for subset runs, `--quiet`, `--repo-root`, `--no-color`, and bounded `--workers` concurrency (`1` keeps serial diagnostics)
@@ -95,9 +100,9 @@ The Core module provides fundamental foundation utilities used across the entire
 - Public API: `required_ci_jobs(repo_root)`
 
 **agent_memory.py**
-- Load/save gitignored continual-learning agent memory at `.cursor/hooks/state/continual-learning-memory.json`
-- Schema example (tracked): `.cursor/hooks/state/continual-learning-memory.example.json` — see [`.cursor/hooks/state/README.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/.cursor/hooks/state/README.md)
-- `audit_memory_payload()` returns advisory warnings when local memory hard-codes public project rosters or measured counts; see [`docs/rules/memory_and_decision_records.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/rules/memory_and_decision_records.md)
+- Load/save gitignored continual-learning agent memory at `.agents/state/continual-learning-memory.json`
+- Schema example (tracked): `.agents/state/continual-learning-memory.example.json` — see [`.agents/state/README.md`](https://github.com/docxology/template/blob/main/.agents/state/README.md)
+- `audit_memory_payload()` returns advisory warnings when local memory hard-codes public project rosters or measured counts; see [`docs/rules/memory_and_decision_records.md`](https://github.com/docxology/template/blob/main/docs/rules/memory_and_decision_records.md)
 - Constants: `MEMORY_REL_PATH`, `EXAMPLE_REL_PATH`, `MAX_BULLETS` (12)
 - Public API: `MemoryAdvisory`, `memory_path(repo_root)`, `example_path(repo_root)`, `empty_memory_payload()`, `normalize_bullets(items, *, max_items=MAX_BULLETS)`, `audit_memory_payload(payload)`, `load_memory(repo_root)`, `save_memory(repo_root, payload)`
 - Tests: `tests/infra_tests/core/test_agent_memory.py`
@@ -191,8 +196,11 @@ still applies verbatim:
 - `[tool.template].project_test_command` is an explicit, default-off argv contract for the single-project Stage-01 lane; malformed declarations fail closed. Stage 01 admits one existing selected interpreter against the workspace's exact pytest/Coverage runner versions without acquisition, requires project-local coverage evidence plus real warning/discovery/outcome counts, and gives the verifier a 6,900-second deadline inside the tree-killing 7,200-second stage boundary. The `--all-projects --public-projects` union runner honors the same source-declared verifier contract, retains independently admitted isolated coverage bytes, and runs declared lanes serially after the bounded ordinary pytest matrix. GitHub's per-project public matrix also invokes the single-project Stage-01 contract.
 
 **sidecar_linking.py**
-- Generic sidecar lifecycle symlink sync for template checkouts: creates/updates/prunes managed symlinks under `projects/` from a resolved private root, honoring per-pool env/config overrides
-- Public API: `sync_private_links`, `resolve_private_root`, `is_managed_symlink`, dataclasses `SidecarLinkConfig` and `LinkSyncResult`
+- Generic sidecar lifecycle symlink sync for template checkouts: creates/updates/prunes managed symlinks under any top-level resource tree (`projects/`, `fonds/`, `rules/`, `tools/`) from a resolved private root, honoring per-pool env/config overrides
+- Owns the one `linking` CLI those four trees share: `build_link_sync_parser` (the `--repo-root`/`--private-root`/`--dry-run`/`--no-prune` contract) and `run_link_sync_cli` (parse, resolve, sync, report, return 0), so each tree's `linking.py` keeps only its `SidecarLinkConfig` and thin named wrappers
+- Owns the result printer too: `print_link_sync_result` (summary + deltas on stdout) and `write_link_sync_deltas` (deltas only, for callers that prefix their own summary)
+- Public API: `sync_private_links`, `resolve_private_root`, `is_managed_symlink`, `unmanaged_mirror_entries`, `build_link_sync_parser`, `run_link_sync_cli`, `print_link_sync_result`, `write_link_sync_deltas`, dataclasses `SidecarLinkConfig` and `LinkSyncResult`
+- Characterization tests: [`tests/infra_tests/core/test_sidecar_linking.py`](https://github.com/docxology/template/blob/main/tests/infra_tests/core/test_sidecar_linking.py) and [`tests/infra_tests/core/test_sidecar_linking_cli.py`](https://github.com/docxology/template/blob/main/tests/infra_tests/core/test_sidecar_linking_cli.py) (the latter pins all four tree CLIs against one contract)
 
 **cli.py**
 - Command-line interface utilities
@@ -330,10 +338,7 @@ from infrastructure.core.exceptions import raise_with_context, chain_exceptions
 try:
     risky_operation()
 except ValueError as e:
-    raise chain_exceptions(
-        TemplateError("Operation failed"),
-        e
-    )
+    raise chain_exceptions(TemplateError("Operation failed"), e)
 ```
 
 ### Logging
@@ -369,10 +374,7 @@ from infrastructure.core.credentials import CredentialManager
 
 # Initialize with optional .env and YAML config files
 # Note: python-dotenv is optional - system works without it
-manager = CredentialManager(
-    env_file=Path(".env"),
-    config_file=Path("config.yaml")
-)
+manager = CredentialManager(env_file=Path(".env"), config_file=Path("config.yaml"))
 
 # Get credentials from environment or config
 api_key = manager.get("API_KEY", default="default_key")
@@ -411,6 +413,7 @@ else:
 ### Retry Logic
 ```python
 from infrastructure.core.runtime import retry_with_backoff
+
 
 @retry_with_backoff(max_attempts=3, base_delay=1.0)
 def risky_operation():
@@ -469,12 +472,7 @@ if manager.collect_files():
 ```python
 from infrastructure.core.pipeline import PipelineExecutor, PipelineConfig
 
-config = PipelineConfig(
-    project_name="my_project",
-    repo_root=Path("."),
-    skip_infra=False,
-    mode="core"
-)
+config = PipelineConfig(project_name="my_project", repo_root=Path("."), skip_infra=False, mode="core")
 
 executor = PipelineExecutor(config)
 results = executor.execute_pipeline()
@@ -489,12 +487,7 @@ from infrastructure.core.pipeline.multi_project import MultiProjectConfig, Multi
 from infrastructure.project.discovery import discover_projects
 
 projects = discover_projects(Path("."))
-config = MultiProjectConfig(
-    repo_root=Path("."),
-    projects=projects,
-    run_infra_tests=True,
-    mode="core"
-)
+config = MultiProjectConfig(repo_root=Path("."), projects=projects, run_infra_tests=True, mode="core")
 
 orchestrator = MultiProjectOrchestrator(config)
 result = orchestrator.execute_all_projects()
@@ -507,19 +500,17 @@ print(f"Successful: {result.successful_projects}, Failed: {result.failed_project
 from infrastructure.core.pipeline.summary import generate_pipeline_summary
 
 summary = generate_pipeline_summary(
-    stage_results=results,
-    total_duration=123.45,
-    output_dir=Path("output"),
-    format="text"
+    stage_results=results, total_duration=123.45, output_dir=Path("output"), format="text"
 )
 print(summary)
 ```
 
 ## Testing
 
-Run core tests with:
+Run core tests from the root of a Template checkout.
+
 ```bash
-uv run pytest tests/infra_tests/test_core/
+uv run pytest tests/infra_tests/core/
 ```
 
 ## Configuration
@@ -658,7 +649,7 @@ Core module is imported by all other infrastructure modules for:
 
 - [README.md](README.md) - Quick reference guide
 - [`validation/`](../validation/) - Validation & quality assurance
-- [`../scripts/gates/AGENTS.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/scripts/gates/AGENTS.md) - Opt-in gate scripts
+- [`scripts/gates/AGENTS.md`](https://github.com/docxology/template/blob/main/scripts/gates/AGENTS.md) - Opt-in gate scripts
 
 ## Release acceptance modules
 

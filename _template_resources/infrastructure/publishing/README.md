@@ -1,5 +1,28 @@
 # Publishing Module - Quick Reference
 
+The coordinated publication refresh v3 plan owns one explicit dependent consumer:
+Pitch reads COUNTS/version facts into chart DATA and PDF/PPTX content. Default
+refresh runs canonical Stage 02 then the existing refresh sequentially for Pitch,
+in the same provider wave and prepared authentic SDK. It retains fifteen tracked
+publication-copy projects and nine unchanged rebinds. Rebind-only still routes all
+25 projects through strict unchanged-output revalidation with no analysis/render
+fallback. Source-bound input/producer hashes add no generated ownership; only the
+existing tracked regular output/sheaf paths may enter the reviewed patch.
+
+The hosted controller runs plan, locked preparation, generation, candidate,
+strict verification and capture in one `run` payload under the existing fresh
+unprivileged Linux execution account. Its original Git preflight precedes the phase
+chain and is not repeated after the disposable candidate commit. The strict
+same-owner process census, guardian, deadlines and exit predicates are unchanged.
+Generation permits exactly one worker because concurrent producers under the
+same execution account interfere with each other's final process census. Both
+`run` and `generate` reject other worker counts before any phase or producer;
+the CLI and hosted workflow default to `1`. Provider ordering is unchanged.
+Evidence is created in the account's existing caller-readable artifact directory
+outside Source; only the final successful payload admits a review upload.
+Original diagnostics remain available after a failed phase. Inputs are explicit
+CLI arguments; the account's runtime environment allowlist is unchanged.
+
 Tools for academic publishing, citations, and platform integration.
 
 Repository metadata is normalized by `infrastructure/metadata/repository_metadata.py`; non-dry-run
@@ -12,7 +35,7 @@ match both the root package version and a released changelog heading.
 
 For a release operator's path through standalone GitHub mirrors, real Zenodo DOI
 minting, optional mirrors, and archival handoff, start with
-[`../../docs/guides/publication-runbook.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/guides/publication-runbook.md).
+[Template `docs/guides/publication-runbook.md`](https://github.com/docxology/template/blob/main/docs/guides/publication-runbook.md).
 
 The Python API exposes BibTeX, APA, and MLA citation helpers. The
 `generate-citation` CLI subcommand currently exposes BibTeX only.
@@ -20,11 +43,7 @@ The Python API exposes BibTeX, APA, and MLA citation helpers. The
 ## Quick Start
 
 ```python
-from infrastructure.publishing import (
-    extract_publication_metadata,
-    generate_citation_bibtex,
-    publish_to_zenodo
-)
+from infrastructure.publishing import extract_publication_metadata, generate_citation_bibtex, publish_to_zenodo
 
 # Extract metadata
 metadata = extract_publication_metadata([Path("manuscript.md")])
@@ -35,9 +54,7 @@ print(bibtex)
 
 # Publish to Zenodo
 result = publish_to_zenodo(
-    metadata,
-    [Path("output/{project_name}/pdf/{project_name}_combined.pdf")],
-    os.getenv("ZENODO_TOKEN")
+    metadata, [Path("output/{project_name}/pdf/{project_name}_combined.pdf")], os.getenv("ZENODO_TOKEN")
 )
 print(f"Published with DOI: {result.doi}")
 ```
@@ -73,6 +90,12 @@ for p in list_platforms(tier=PublishingTier.FIRST_CLASS):
 info = get_platform("pypi")
 print(info.adapter_class)  # 'PyPIAdapter'
 ```
+
+## Composed acceptance receipts
+
+`composed_receipt.py` exposes `validate_composed_receipt` for the bounded `template-composed-acceptance-v1` receipt at `output/readiness/composed-acceptance/receipt.json`. It checks the actual Git revision, complete current required-class roster, passing class entries, producer argv declarations, retained artifact hashes and source-owned class closures. Missing, extra, stale or mismatched classes refuse; source and artifact currency are checked again before the payload is returned. The validator reads evidence and does not run its declared producers or publish a release.
+
+Hosted-only classes still require an authenticated environment that can resolve their origins. Each entry retains the distinction between `observed` run metadata and an unresolved `declared` origin; a run that resolves as failed, incomplete or bound to another revision refuses. A locally provable class cannot claim an unrelated hosted origin. The composed receipt does not replace a required hosted carrier or turn an unverified claim into hosted proof.
 
 ## Modules
 
@@ -243,7 +266,9 @@ never raised, so the batch always completes.
 ```python
 from pathlib import Path
 from infrastructure.publishing.upload_runner import (
-    UploadTargets, select_jobs, run_uploads,
+    UploadTargets,
+    select_jobs,
+    run_uploads,
 )
 
 targets = UploadTargets(
@@ -260,8 +285,8 @@ targets = UploadTargets(
 jobs = select_jobs(include_github=True, include_static=True)
 
 run = run_uploads(targets, jobs=jobs, commit=False)  # DRY-RUN
-print(run.mode, run.ok)        # "DRY-RUN" True
-print(run.results["pinata"])   # per-platform receipt dict
+print(run.mode, run.ok)  # "DRY-RUN" True
+print(run.results["pinata"])  # per-platform receipt dict
 ```
 
 Pass `only=[...]` to `select_jobs()` to restrict the run to named platforms, and
@@ -292,6 +317,8 @@ export WEB3_STORAGE_TOKEN="your-token"    # IPFS archival via Web3.Storage
 ```
 
 ## Testing
+
+Run these tests from the root of a Template checkout.
 
 ```bash
 uv run pytest tests/infra_tests/publishing/

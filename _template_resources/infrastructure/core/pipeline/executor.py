@@ -13,7 +13,7 @@ import time
 import uuid
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import Callable
 
 from infrastructure.core.runtime.checkpoint import CheckpointManager
 from infrastructure.core.logging.utils import get_logger
@@ -48,13 +48,10 @@ from infrastructure.core.pipeline.artifact_contracts import (
     contract_failure,
     validate_completion,
     InputContractError,
+    OutputContractError,
 )
 
 logger = get_logger(__name__)
-
-if TYPE_CHECKING:
-    from infrastructure.core.pipeline.dag import PipelineDAG
-    from infrastructure.core.pipeline.plugins import PluginStageDeclaration
 
 
 class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
@@ -102,7 +99,6 @@ class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
         self.log_file = config.runtime_output_dir / "logs" / "pipeline.log"
         self._log_handler: logging.FileHandler | None = None
         self._module_log_handler: logging.FileHandler | None = None
-        self._module_log_level: int | None = None
 
         # Dispose owned logging if telemetry initialization refuses configuration.
         self._telemetry: TelemetryCollector | None = None
@@ -127,7 +123,6 @@ class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
         self._active_stage_key = ""
         self._last_child_outcome: StageOutcome | None = None
         self._run_deadline = 0.0
-        self._remaining_run_seconds = config.run_timeout_seconds
         self._stage_deadline = 0.0
         self._preview_plan: ExecutionPlan | None = None
         self._preview_selection: tuple[object, ...] | None = None
@@ -171,9 +166,6 @@ class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
             purpose=PipelinePurpose.EXECUTION,
         ).path
 
-    def _project_pipeline_yaml(self) -> Path:
-        return Path(self.config.project_dir) / "pipeline.yaml"
-
     def _resolve_control_config(self) -> PipelineControlConfig:
         """Resolve advisory control config from YAML plus explicit config."""
         return resolve_plan_control_config(self.config)
@@ -190,57 +182,49 @@ class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
 
         Mode and explicit clean/verification selection leave the YAML source unchanged.
         """
-        self.execution_plan = resolve_execution_plan(self, skip_clean=skip_clean)
-        self._plan_digest = self.execution_plan.digest
+        # When incremental caching is enabled, the clean stage must not run:
+        # it would delete the very outputs the cache needs to skip work.
+        if self._incremental_enabled():
+            skip_clean = True
+        plan = resolve_execution_plan(self, skip_clean=skip_clean)
+        self._install_execution_plan(plan)
+        return plan.bind(self)
+
+    def _install_execution_plan(self, plan: ExecutionPlan) -> None:
+        """Expose the selected plan and align checkpoint and artifact state."""
+        self.execution_plan = plan
+        self._plan_digest = plan.digest
         self.checkpoint_manager.expected_plan_digest = self._plan_digest
-        self.checkpoint_manager.expected_source_digest = self.execution_plan.source_identity
+        self.checkpoint_manager.expected_source_digest = plan.source_identity
         self.checkpoint_manager.run_id = self.run_id
-        specs = self.execution_plan.bind(self)
-        self.config.total_stages = len(specs)
-        self._artifact_manifest_boundary_keys = frozenset(
-            stage.key for stage in self.execution_plan.stages if stage.validation_boundary
-        )
-        self._artifact_manifest_boundary_names = frozenset(
-            stage.name for stage in self.execution_plan.stages if stage.validation_boundary
-        )
-        return specs
+        self.config.total_stages = len(plan.stages)
+        boundaries = tuple(stage for stage in plan.stages if stage.validation_boundary)
+        self._artifact_manifest_boundary_keys = frozenset(stage.key for stage in boundaries)
+        self._artifact_manifest_boundary_names = frozenset(stage.name for stage in boundaries)
 
     def preview_stage_names(self, *, skip_clean: bool | None = None) -> tuple[str, ...]:
         """Return the exact filtered project/plugin execution order without running it."""
         effective_skip_clean = not self.config.clean if skip_clean is None else skip_clean
-        specs = self._build_stage_list(skip_clean=effective_skip_clean)
-        self._preview_plan = self.execution_plan
+        plan = resolve_execution_plan(self, skip_clean=effective_skip_clean)
+        self._install_execution_plan(plan)
+        self._preview_plan = plan
         self._preview_selection = self._preview_identity(effective_skip_clean)
-        return tuple(stage.name for stage in specs)
+        return tuple(stage.name for stage in plan.stages)
 
     def _preview_identity(self, skip_clean: bool) -> tuple[object, ...]:
         return (skip_clean, configuration_control_identity(self.config, self._explicit_plan_control()))
 
-    # -- Plugin-stage integration (DEFAULT-OFF) ------------------------------
-
-    def _load_plugin_stages(self) -> list[PluginStageDeclaration]:
-        """Load validated plugin declarations for this project (``[]`` if none)."""
-        from infrastructure.core.pipeline.plugins import load_plugin_stages
-
-        return load_plugin_stages(self.config.project_dir)
-
-    def _merge_plugin_stages_into_dag(self, dag: PipelineDAG) -> None:
-        """Merge declared plugin stages into the DAG (no-op when none declared)."""
-        from infrastructure.core.pipeline.plugins import merge_plugin_stages
-
-        merge_plugin_stages(dag, self._load_plugin_stages())
-
     # -- Pipeline execution --------------------------------------------------
 
-    def execute_pipeline(self) -> list[PipelineStageResult]:
+    def execute_pipeline(self, *, deadline_monotonic: float | None = None) -> list[PipelineStageResult]:
         """Execute the core or live contract selected by config.mode."""
         try:
-            selection = self._preview_identity(not self.config.clean)
-            if self._preview_plan is not None and self._preview_selection == selection:
-                return self.execute_plan(self._preview_plan)
-            self._build_stage_list(skip_clean=not self.config.clean)
-            assert self.execution_plan is not None
-            return self.execute_plan(self.execution_plan)
+            skip_clean = not self.config.clean
+            selection = self._preview_identity(skip_clean)
+            plan = self._preview_plan
+            if plan is None or self._preview_selection != selection:
+                plan = resolve_execution_plan(self, skip_clean=skip_clean)
+            return self.execute_plan(plan, deadline_monotonic=deadline_monotonic)
         finally:
             self.close()
 
@@ -265,9 +249,6 @@ class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
         pipeline_start: float,
     ) -> PipelineStageResult:
         """Execute or validate reuse, then record the source-bound result."""
-        self._remaining_run_seconds = (
-            self._run_deadline - time.monotonic() if self._run_deadline else self.config.run_timeout_seconds
-        )
         guard = execution_guard_result(
             config=self.config,
             plan=self.execution_plan,
@@ -285,7 +266,14 @@ class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
             result = contract_failure(stage_num, stage_spec, InputContractError(str(exc)))
             results.append(result)
             return result
-        self._prepare_artifact_manifest_for_stage(stage_spec, results)
+        try:
+            self._prepare_artifact_manifest_for_stage(stage_spec, results)
+        except (OSError, ValueError) as exc:
+            result = contract_failure(
+                stage_num, stage_spec, InputContractError(f"Artifact manifest finalization refused: {exc}")
+            )
+            results.append(result)
+            return result
         skipped = self._maybe_skip_stage_incremental(stage_num, stage_spec)
         if skipped is not None:
             guard = validate_completion(self.config, stage_spec, skipped, snapshot)
@@ -332,9 +320,26 @@ class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
         if not result.success:
             logger.error(PIPELINE_STAGE_FAILED.format(stage_num=stage_num, stage_name=stage_spec.name))
         if result.stage_completed and (result.success or result.hitl_pause):
+            try:
+                if not self._artifact_manifest_sealed:
+                    self._write_artifact_manifest(stage_num, stage_spec)
+            except (OSError, ValueError) as exc:
+                failure = contract_failure(
+                    stage_num, stage_spec, OutputContractError(f"Artifact manifest commit failed: {exc}")
+                )
+                result.success = False
+                result.exit_code = failure.exit_code
+                result.error_message = failure.error_message
+                result.hitl_pause = False
+                result.stage_completed = False
+                result.outcome = (
+                    replace(result.outcome, status=failure.outcome.status, diagnostic=failure.error_message)
+                    if result.outcome is not None and failure.outcome is not None
+                    else failure.outcome
+                )
+                logger.error(result.error_message)
+                return result
             self._record_incremental_hash(stage_spec)
-            if not self._artifact_manifest_sealed:
-                self._write_artifact_manifest(stage_num, stage_spec)
             self._write_snapshot(stage_num, stage_spec)
             self._save_checkpoint(pipeline_start, stage_num, results)
         return result
@@ -477,31 +482,29 @@ class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
 
     def _write_artifact_manifest(self, stage_num: int, stage_spec: StageSpec) -> None:
         """Persist stage and aggregate artifact manifests."""
-        try:
-            from infrastructure.core.pipeline.artifacts import (
-                aggregate_artifact_manifests,
-                output_inventory_mode_for_project,
-                write_stage_artifact_manifest,
-            )
+        from infrastructure.core.pipeline.artifacts import (
+            aggregate_artifact_manifests,
+            output_inventory_mode_for_project,
+            write_stage_artifact_manifest,
+        )
 
-            write_stage_artifact_manifest(
-                repo_root=self.config.repo_root,
-                project_dir=self.config.project_dir,
-                stage_num=stage_num,
-                stage_name=stage_spec.name,
-                contract=stage_spec.contract,
-                record_output_dir=self.config.runtime_output_dir if self.config.shared_infrastructure else None,
-            )
-            aggregate_artifact_manifests(
-                self.config.runtime_output_dir,
-                inventory_output_dir=self.config.project_dir / "output" if self.config.shared_infrastructure else None,
-                inventory_mode=output_inventory_mode_for_project(
-                    self.config.repo_root,
-                    self.config.project_dir,
-                ),
-            )
-        except (OSError, ValueError) as exc:
-            logger.warning(f"Failed to write artifact manifest: {exc}")
+        write_stage_artifact_manifest(
+            repo_root=self.config.repo_root,
+            project_dir=self.config.project_dir,
+            stage_num=stage_num,
+            stage_name=stage_spec.name,
+            contract=stage_spec.contract,
+            record_output_dir=self.config.runtime_output_dir if self.config.shared_infrastructure else None,
+        )
+        aggregate_artifact_manifests(
+            self.config.runtime_output_dir,
+            inventory_output_dir=self.config.project_dir / "output" if self.config.shared_infrastructure else None,
+            inventory_mode=output_inventory_mode_for_project(
+                self.config.repo_root,
+                self.config.project_dir,
+            ),
+            latest_stage=(stage_num, stage_spec.name),
+        )
 
     def _prepare_artifact_manifest_for_stage(
         self,
@@ -542,25 +545,31 @@ class PipelineExecutor(PipelineStageMixin, PipelineResumeMixin):
         if not at_boundary:
             return
 
-        # Seal first: a failed aggregate refresh must not fall through to a
-        # post-validation rewrite of an older manifest.
-        self._artifact_manifest_sealed = True
-        try:
-            from infrastructure.core.pipeline.artifacts import (
-                aggregate_artifact_manifests,
-                output_inventory_mode_for_project,
-            )
+        # A failed refresh returns a typed refusal before the validator child.
+        # Seal only after aggregation actually committed the selected record.
+        from infrastructure.core.pipeline.artifacts import (
+            aggregate_artifact_manifests,
+            output_inventory_mode_for_project,
+        )
 
-            aggregate_artifact_manifests(
-                self.config.runtime_output_dir,
-                inventory_output_dir=self.config.project_dir / "output" if self.config.shared_infrastructure else None,
-                inventory_mode=output_inventory_mode_for_project(
-                    self.config.repo_root,
-                    self.config.project_dir,
-                ),
-            )
-        except (OSError, ValueError) as exc:
-            logger.warning(f"Failed to finalize artifact manifest before validation: {exc}")
+        completed = next(
+            (
+                result
+                for result in reversed(results)
+                if result.stage_completed and (result.success or result.hitl_pause)
+            ),
+            None,
+        )
+        aggregate_artifact_manifests(
+            self.config.runtime_output_dir,
+            inventory_output_dir=self.config.project_dir / "output" if self.config.shared_infrastructure else None,
+            inventory_mode=output_inventory_mode_for_project(
+                self.config.repo_root,
+                self.config.project_dir,
+            ),
+            latest_stage=(completed.stage_num, completed.stage_name) if completed is not None else None,
+        )
+        self._artifact_manifest_sealed = True
 
     def _write_snapshot(self, stage_num: int, stage_spec: StageSpec) -> None:
         """Persist a stage output snapshot."""

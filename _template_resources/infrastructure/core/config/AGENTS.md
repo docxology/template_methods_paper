@@ -24,6 +24,19 @@ validation globally:
   registered keys.
 - `clear_project_schema_extensions()` — test-fixture helper.
 
+The preferred route for a fork or exemplar is declarative and needs no Layer 1
+edit: list the blocks a project owns in its own `pyproject.toml` and the loader
+accepts them.
+
+```toml
+[tool.template]
+config_keys = ["madlib"]   # extra top-level `manuscript/config.yaml` blocks
+```
+
+`infrastructure.core.project_pyproject` reads that declaration (and reports a
+malformed one through `declared_config_keys_error`), so the loader no longer
+names exemplars.
+
 `loader.validate_config_keys` and `loader.load_config` accept an
 optional `project_name=` argument; the loader also infers the name
 from a standard `…/projects/<name>/manuscript/config.yaml` path.
@@ -34,10 +47,10 @@ top-level schema includes `analysis.scripts` for the Stage 02 script allowlist;
 arbitrary project-owned settings belong under `project_config` unless a
 project registers a schema extension.
 Full usage example:
-[`docs/operational/config/configuration.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/operational/config/configuration.md#per-project-schema-extensions).
+[`docs/operational/config/configuration.md`](https://github.com/docxology/template/blob/main/docs/operational/config/configuration.md#per-project-schema-extensions).
 
 ## See Also
 
 - [`README.md`](README.md)
 - [`../AGENTS.md`](../AGENTS.md)
-- [`docs/operational/config/configuration.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/operational/config/configuration.md) — per-project schema extensions section
+- [`docs/operational/config/configuration.md`](https://github.com/docxology/template/blob/main/docs/operational/config/configuration.md) — per-project schema extensions section

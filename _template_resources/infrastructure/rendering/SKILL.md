@@ -28,9 +28,9 @@ renderer = RenderManager(
 
 # Render a single source file (.md or .tex)
 renderer.render_pdf(source_file)
-renderer.render_web(source_file)        # standalone HTML
-renderer.render_slides(source_file)     # beamer (PDF) by default
-renderer.render_all(source_file)        # archive md → Beamer + web; tex → PDF
+renderer.render_web(source_file)  # standalone HTML
+renderer.render_slides(source_file)  # beamer (PDF) by default
+renderer.render_all(source_file)  # archive md → Beamer + web; tex → PDF
 
 # Render combined manuscript from multiple ordered source files
 renderer.render_combined_pdf(source_files, manuscript_dir, project_name="my_project")
@@ -46,7 +46,7 @@ config = RenderingConfig()
 ```
 
 For projection-scale slides, explicitly select the accessible profile. The
-archive profile remains the default for backwards compatibility:
+archive profile is the default composition:
 
 ```python
 config = RenderingConfig(
@@ -142,7 +142,7 @@ renderer.render_combined(source_files, manuscript_dir, project_name="my_project"
 uv run python -m infrastructure.rendering.cli pdf manuscript.tex
 # Subcommands: pdf | all | slides | web — each takes a positional source file (TeX or Markdown)
 uv run python -m infrastructure.rendering.cli all manuscript.tex
-uv run python -m infrastructure.rendering.render_all_cli
+uv run python -m infrastructure.rendering.cli all manuscript/main.tex
 ```
 
 ## Slides Rendering (`slides_renderer.py`)
@@ -153,7 +153,7 @@ Direct import required (not in `__init__.py`):
 from infrastructure.rendering.slides_renderer import SlidesRenderer
 
 renderer = SlidesRenderer(config)
-renderer.render(source_file, output_format="beamer")    # PDF slides
+renderer.render(source_file, output_format="beamer")  # PDF slides
 renderer.render(source_file, output_format="revealjs")  # HTML slides
 ```
 

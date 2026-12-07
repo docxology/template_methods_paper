@@ -73,6 +73,7 @@ class BoundedRunGuardian:
     finished: bool = False
     cache: tempfile.TemporaryDirectory[str] | None = None
     startup_deadline_monotonic: float | None = None
+    started_monotonic: float | None = None
 
     def _release_cache(self) -> None:
         if self.cache is not None and self.process.poll() is not None:
@@ -155,12 +156,15 @@ def start_bounded_run_guardian(
     package_root = Path(__file__).resolve().parents[1]
     try:
         from infrastructure.core.implementation_custody import bytecode_audit_bootstrap
-        from infrastructure.core.pipeline.fingerprints import paths_digest, verify_loaded_implementation
+        from infrastructure.core.pipeline.fingerprints import (
+            _observe_loaded_implementation,
+            canonical_digest,
+            paths_digest,
+        )
 
         try:
-            verify_loaded_implementation()
-            source_digest = paths_digest((package_root,), source=True)
-        except (OSError, ValueError) as exc:
+            source_digest = canonical_digest([(package_root.name, _observe_loaded_implementation()[package_root])])
+        except (KeyError, OSError, ValueError) as exc:
             raise GuardianCustodyError("guardian source custody refused before startup") from exc
         _start_wait_timeout(startup_deadline)
         cache = tempfile.TemporaryDirectory(prefix="template-guardian-bytecode-")
@@ -171,6 +175,7 @@ def start_bounded_run_guardian(
         control_read, control_write = os.pipe()
         status_read, status_write = os.pipe()
         _start_wait_timeout(startup_deadline)
+        started_monotonic = time.monotonic()
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -205,6 +210,7 @@ def start_bounded_run_guardian(
             status_fd=status_read,
             cache=cache,
             startup_deadline_monotonic=startup_deadline,
+            started_monotonic=started_monotonic,
         )
         _expect_status(
             status_read,
@@ -363,18 +369,18 @@ def _process_is_running(pid: int) -> bool:
 
 def _verify_guardian_implementation(source_digest: str) -> None:
     from infrastructure.core.implementation_custody import verify_fresh_module_bytecode
-    from infrastructure.core.pipeline.fingerprints import paths_digest, verify_loaded_implementation
+    from infrastructure.core.pipeline.fingerprints import _observe_loaded_implementation, canonical_digest
 
     prefix = sys.pycache_prefix
     if not prefix:
         raise ValueError("guardian has no owned fresh bytecode prefix")
     package_root = Path(__file__).resolve().parents[1]
     try:
-        verify_loaded_implementation()
-        if paths_digest((package_root,), source=True) != source_digest:
+        observed_digest = canonical_digest([(package_root.name, _observe_loaded_implementation()[package_root])])
+        if observed_digest != source_digest:
             raise ValueError("guardian implementation changed after parent admission")
         verify_fresh_module_bytecode(package_root, Path(prefix))
-    except (OSError, ValueError) as exc:
+    except (KeyError, OSError, ValueError) as exc:
         raise GuardianCustodyError("guardian implementation custody refused") from exc
 
 
@@ -382,7 +388,7 @@ def _guardian_main(control_fd: int, status_fd: int, source_digest: str) -> int:
     try:
         # Import cleanup before the handshake, under the owned empty cache,
         # so root exit never waits on public imports or uses inherited pyc.
-        from infrastructure.core.execution_boundary import terminate_bounded_run_processes
+        from infrastructure.core._bounded_kill import terminate_bounded_run_processes
 
         _verify_guardian_implementation(source_digest)
         _write_all(status_fd, _READY)

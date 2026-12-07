@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import uuid
 import hashlib
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from infrastructure.project.public_acceptance_evidence import write_json
+from infrastructure.project.public_acceptance_evidence import MissingAuxiliaryProvider, write_json
 
 LITERATURE_MODULES = {
     "templates/template_search_project": "template_search_project.pipeline.live_acceptance",
@@ -71,14 +72,22 @@ def native_execution(
     budget: int,
     directory: Path,
     inputs: dict[str, Any],
+    *,
+    operation_deadline: float | None = None,
+    literature_group: dict[str, str] | None = None,
+    literature_origin: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """Execute known native APIs; absent tools/models retain their original blockers."""
-    from infrastructure.project.public_acceptance_auxiliary_worker import MissingAuxiliaryProvider
-
     scope = gate.split(":", 1)[0]
     project = root / "projects" / scope
     capability = gate.split(":live:", 1)[1] if ":live:" in gate else ""
     native: dict[str, Any]
+    if literature_origin is not None:
+        from infrastructure.project.public_acceptance_literature_group import project_origin
+
+        if literature_group is None or operation_deadline is None:
+            raise ValueError("literature projection omitted its original group/deadline")
+        return project_origin(root, gate, directory, inputs, literature_group, literature_origin, operation_deadline)
     if scope == "templates/template_formal" and capability in {"lean", "tlc"}:
         module = project_module(root, scope, "template_formal.tool_acceptance")
         native = module.run_formal_tools(project, timeout=min(budget, 600), acquire=False)
@@ -156,20 +165,41 @@ def native_execution(
         module = project_module(root, scope, LITERATURE_MODULES[scope])
         from infrastructure.search.literature.live_contract import LiveSettings
 
+        from infrastructure.project.public_acceptance_literature_diagnostics import (
+            literature_failure_context,
+            retain_literature_originals,
+        )
+
+        deadline = operation_deadline if operation_deadline is not None else time.monotonic() + budget
         settings = LiveSettings(model=model, run_timeout_seconds=min(budget, 600))
         output = project / "output/.pipeline/literature_acceptance" / uuid.uuid4().hex
+        if literature_group is not None:
+            from infrastructure.project.public_acceptance_literature_group import (
+                META_SCOPE,
+                completed_meta_prefix,
+                read_group,
+            )
+            from infrastructure.reporting.readiness_receipts import source_fingerprint
+            from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
+
+            plan = read_group(
+                SnapshotReader(root, operation_deadline=deadline), literature_group, gate, source_fingerprint(root)
+            )
+            if gate != plan["gates"][0] or plan["model"] != model or plan["operation_deadline"] != deadline:
+                raise ValueError("literature original changed its selected first gate/model/deadline")
         receipt = module.run_live(project, output, settings)
-        native = json.loads(receipt.read_text())
-        if native.get("status") == "blocked":
-            raise MissingAuxiliaryProvider(json.dumps(native.get("issues")))
+        native, bound, originals = retain_literature_originals(root, project, receipt, directory, deadline)
+        context = literature_failure_context(native, capability, bound, originals)
+        partial = literature_group is not None and scope == META_SCOPE and completed_meta_prefix(native)
+        if native.get("status") == "blocked" and not partial:
+            raise MissingAuxiliaryProvider(context)
         if (
-            native.get("status") != "passed"
+            (native.get("status") != "passed" and not partial)
             or native.get("source_unchanged") is not True
             or native.get("consumed_unchanged") is not True
             or native.get("producer_results", {}).get(capability, {}).get("status") != "passed"
         ):
-            raise ValueError("actual literature producer failed capability/source/consumed-byte custody")
-        bound = write_json(root, directory / "literature-native.json", native)
+            raise ValueError("actual literature producer failed capability/source/consumed-byte custody; " + context)
         execution = write_json(
             root,
             directory / "literature-execution.json",
@@ -187,6 +217,12 @@ def native_execution(
             "execution_artifact": execution,
             "assertions": {"actual_provider_and_consumed_custody": True},
             "native_artifact": bound,
+            "literature_originals": originals,
+            **(
+                {"literature_role": "original", "literature_group": literature_group}
+                if literature_group is not None
+                else {}
+            ),
         }
     if gate.endswith(":domain"):
         from infrastructure.project.public_acceptance_auxiliary_domains import execute_domain
@@ -226,8 +262,6 @@ def extended_native(
     root: Path, gate: str, budget: int, directory: Path, inputs: dict[str, Any]
 ) -> dict[str, Any] | None:
     """Execute the remaining concrete native implementations with explicit providers."""
-    from infrastructure.project.public_acceptance_auxiliary_worker import MissingAuxiliaryProvider
-
     scope = gate.split(":", 1)[0]
     capability = gate.split(":live:", 1)[1] if ":live:" in gate else ""
     project = root / "projects" / scope

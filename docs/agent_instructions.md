@@ -34,14 +34,14 @@ The suite spans `test_vocabulary.py`, `test_units.py`, `test_model.py`,
 `test_manuscript_variables.py`, and `test_methods_analysis_script.py`. Both
 the project `pyproject.toml` and the root pipeline gate coverage at **90%**.
 Live test count and coverage live in
-[`docs/_generated/COUNTS.md`](https://github.com/docxology/template/blob/87704feae0a4490ef7dad9c931d268e8c30273c2/docs/_generated/COUNTS.md) — do
+[`docs/_generated/COUNTS.md`](../../../../docs/_generated/COUNTS.md) — do
 not hardcode either number in prose.
 
 After modifying any `src/template_methods_paper/methods_dsl/` module, run:
 
 ```bash
-uv run --no-sync pytest tests \
-    --cov=src/template_methods_paper \
+uv run pytest projects/templates/template_methods_paper/tests \
+    --cov=projects/templates/template_methods_paper/src \
     --cov-fail-under=90 --cov-report=term-missing -v
 ```
 
@@ -51,13 +51,14 @@ If coverage drops, fix the gap — do not delete tests to make the number work.
 
 ## Rule 3: The Thin Orchestrator Boundary
 
-The DSL model, validation, and compiler work on supplied data. Export
-writers in `src/template_methods_paper/methods_dsl/export.py` accept explicit
-paths. `_logging.py` is the one declared `infrastructure.*` import exception.
+**`src/template_methods_paper/methods_dsl/*.py`** contains the controlled vocabulary, the unit
+system, the model, the staged gates, the compiler, the exporters, and the
+trust module: no plotting, no file I/O, no `infrastructure.*` imports except
+the one declared exception in `_logging.py`.
 
 **`scripts/methods_analysis.py`** and **`scripts/z_generate_manuscript_variables.py`**
-coordinate the library calls, choose output paths, and handle plotting and
-manuscript hydration.
+coordinate: they call `src` functions, plot the step-count figure, write
+files, and resolve manuscript tokens.
 
 **The boundary test**: if a script implements a validation gate, computes a
 plan hash, or constructs DAG scheduling logic inline, it violates the
@@ -75,7 +76,7 @@ plan = compile_method(method)  # tested src function
 
 ## Rule 4: "Show, Not Tell" Documentation
 
-Use explicit, verifiable references in `docs/manuscript/` files.
+Use explicit, verifiable references in `manuscript/` files.
 
 **GOOD**: `src/template_methods_paper/methods_dsl/compiler.py::topological_order()` schedules steps
 with Kahn's algorithm, breaking ties by ascending `step_id`.
@@ -98,23 +99,22 @@ hardcoded hash string literal.
 
 - **[`style_guide.md`](style_guide.md)** governs `src/template_methods_paper/methods_dsl/*.py`,
   `tests/`, and `scripts/`.
-- **[`syntax_guide.md`](syntax_guide.md)** governs `docs/manuscript/*.md`.
+- **[`syntax_guide.md`](syntax_guide.md)** governs `manuscript/*.md`.
 
 Do not apply code-style rules to manuscript prose or vice versa.
 
 ---
 
-## Rule 7: Preserve Publication Snapshots and Regenerate Outputs
+## Rule 7: `output/` Is Disposable — Never Edit Generated Files
 
-Keep the tracked `output/` snapshot as publication evidence. Move it aside
-in a disposable working checkout before a fresh build. To change a
-generated file, change its producer and rerun it.
+The entire `output/` tree is written by the pipeline and overwritten on every
+run. To change what a generated file contains, change the **generator**:
 
 - To change `output/data/compiled_plans.json`,
   `output/reports/gate_report.json`, `output/reports/trust_chain_report.json`,
   or `output/figures/step_counts.png` → modify `src/template_methods_paper/methods_dsl/` and/or
   `scripts/methods_analysis.py`, then re-run the script.
-- To change the rendered PDF → modify the `docs/manuscript/*.md` source, then
+- To change the rendered PDF → modify the `manuscript/*.md` source, then
   re-render via `scripts/z_generate_manuscript_variables.py` and
   `scripts/pipeline/stage_03_render.py`.
 
@@ -126,16 +126,16 @@ See [`output_conventions.md`](output_conventions.md).
 
 ```bash
 # 1. Tests pass and coverage gate is met
-uv run --no-sync pytest tests \
-    --cov=src/template_methods_paper --cov-fail-under=90 -q
+uv run pytest projects/templates/template_methods_paper/tests \
+    --cov=projects/templates/template_methods_paper/src --cov-fail-under=90 -q
 
 # 2. No mocks anywhere in tests/
 grep -r "unittest.mock\|MagicMock\|@patch\|create_autospec" \
-    tests/ || echo "Clean — no mocks found"
+    projects/templates/template_methods_paper/tests/ || echo "Clean — no mocks found"
 
 # 3. The DSL library has no unsanctioned infrastructure imports
 grep -rnE "^(from|import) infrastructure" \
-    src/template_methods_paper/methods_dsl/ \
+    projects/templates/template_methods_paper/src/template_methods_paper/methods_dsl/ \
     | grep -v "_logging.py" \
     && echo "VIOLATION — src/template_methods_paper/methods_dsl/ imports infrastructure outside _logging.py" \
     || echo "Clean — only the declared _logging.py exception imports infrastructure"

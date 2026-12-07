@@ -1,5 +1,32 @@
 # Reporting Package
 
+Auxiliary original ZIP import uses the existing Source-native whole-transport
+8 GiB ceiling separately from the unchanged 64 MiB compressed archive and
+individual-file limits and the 10,000-member auxiliary census. It preflights
+physical disk reserve, decodes one bounded member at a time, and verifies exact
+copied bytes. Both the matrix collector and the distinct ARL readback use this
+same importer, and the matrix accumulates actual decoded bytes and member counts
+across its cells before the next import, retaining the whole 200,000-member ceiling. The shared graph collector preserves exact sized bindings,
+Source exclusion, member and byte totals, and the original finite reader clock.
+Byte transport grants no process, provider, model, aggregate or release authority;
+the full consumer still validates every original and capability projection.
+
+Artifact graphs nominate only the exact `path`/`sha256` binding, its `bytes`
+variant, and the native raster variant with `width_px`, `height_px` and `variance`.
+Additional fields describe owner-specific DATA rather than granting Root path
+coordinates. Native candidate packing still includes the authenticated native
+custodian's complete census and every readiness snapshot consumed by the same
+passing reader. Its original absolute-in-Root and parent-relative `payload-*`
+normalization remain unchanged. Graphs accept general JSON values, including
+arrays, while rejecting duplicate fields at every depth. Semantic object readers
+continue to require a JSON object.
+
+`native_auxiliary_print_custody.py` separates the fixed audited live print
+producer from completed originals. Tool events come directly from the actual
+ToolAPI; only the genuine supervisor return or live same-run collector mints
+an original. Keep `require_native_operation`, full-native classes, provider
+guards, and all existing operation clocks unchanged.
+
 ## Purpose
 
 Reporting converts pipeline, test, validation, evidence, and release-readiness
@@ -13,7 +40,10 @@ as verified success.
 | --- | --- | --- |
 | Pipeline reports | `pipeline_report_model.py`, `pipeline_io.py`, `pipeline_markdown.py`, `pipeline_html.py` | Structured per-run stage reports; validation JSON and Markdown share one `SOURCE_DATE_EPOCH`-aware timestamp. |
 | Multi-project summaries | `multi_project_reporter.py`, `multi_project_report.py` | Original expected selections and matching typed outcomes drive terminal and runtime summaries; aggregate artifacts stay in ignored `output/multi_project_summary/`. |
-| Executive reports | `executive_reporter.py`, `_executive_*`, `_dashboard_*`, `_csv_*` | Dashboard, CSV, HTML, image, and markdown report generation. |
+| Executive reports | `_executive_models.py`, `_executive_collectors.py`, `_executive_analysis.py`, `_executive_health.py`, `_executive_renderers.py`, `_executive_report_formats.py`, `_dashboard_*`, `_csv_*` | Metrics, summaries, dashboard, CSV, HTML, image, and markdown report generation. |
+| Receipt currency | `receipt_currency.py` | `collect` samples first-parent commits, materializes each commit's own tree in a scratch directory, and compares the committed `rendered_provenance.json` config digest against the digest that tree produces. A commit is `STALE` when the two differ; `SKIP`/`UNAVAILABLE` never reads as clean. The CLI stays in `scripts/audit/receipt_currency.py`. |
+| Evidence classes | `evidence_class.py` | `class_binding` binds scope-owned requirements to their source, deliverable and shared stage digests; repository-spanning and unknown kinds retain the full repository fingerprint. An unavailable scope closure raises `ClassUnavailable` rather than widening admission. `hosted_required` identifies classes whose host observations cannot be regenerated locally. |
+| Sharded cell selection | `native_cell_selection.py` | `cell_artifact_names` assigns one declared native cell its primary/shard artifact names. `cell_selection` admits exactly one public exemplar; only `union_selection` may assert that the joined cells cover the public roster exactly once, with no duplicate or extra scope. |
 | Evidence/release | `evidence_graph.py`, `release_readiness.py` | Local evidence graph and no-network release-readiness dashboard. `evidence_graph.py` graphs this repo's own `pipeline.yaml` stage DAG (producer/consumer/validator/artifact/claim) — a structurally-similar-but-different-domain analog to `projects/templates/template_literature_meta_analysis/src/reproducibility/`'s paper-content workflow graphs; cross-reference only, the two are not merged. |
 | Error/test helpers | `error_aggregator.py`, `suite_runner.py`, `pipeline_test_runner.py`, `project_verifier.py`, `pytest_output_parser.py` | Test orchestration and failure aggregation. `project_verifier.py` owns the nonce-bound receipt, confined argv, timeout, real-count, and independent coverage contract for explicitly declared single-project verifiers. |
 | Coverage parsing | `coverage_json_parser.py` | `parse_coverage_json` reads pytest-cov `coverage.json` into per-file and overall coverage stats. |
@@ -47,6 +77,9 @@ exposes the `InteractiveDashboard` builder API.
   `render_summary_text()` render the plaintext companions.
 - `write(html_path, json_path=None, txt_path=None, invariants_path=None)`
   writes the artefacts and returns a dict of artefact name → resolved `Path`.
+- HTML, JSON, and text use the shared build timestamp. Set
+  `SOURCE_DATE_EPOCH` explicitly or enable deterministic mode to use the
+  supplied repository’s Git commit. Ordinary live builds use UTC wall time.
 
 Boundaries: the builder does not run a simulation — callers pass in already
 computed payloads. Invariant results are recorded as evaluated, never forced to
@@ -133,9 +166,32 @@ observations alone do not establish complete execution or a universal speedup.
 
 ## Release acceptance modules
 
+Linux document qualification requires real glibc-linked executables from the
+Source-pinned GHC 9.12.2 recipe and complete dependency freeze, with project-wide
+object determinism; static release binaries cannot emit `LD_AUDIT` callbacks.
+Root recipe, freeze and both ordered compiler-patch inputs, upstream provenance
+and resolved plan are independently bound. The standard Source-built compiler
+orders both installed-unit cache roots and compiler preload units canonically.
+Its provider-way patch omits only unused profiling/compiler-documentation work,
+not normal/shared libraries, debug RTS, optimization or standard build phases.
+No executable rewrite supplies determinism. Linux audit-library nominations use
+held read-only descriptors
+inherited only by the audited child, preserving live/inode custody under deep
+paths. The original loader lifecycle authenticates the final consistency census
+and every file-backed close before `DONE`. The kernel vDSO remains explicitly
+resident until the same original process's signed OS exit; no glibc close is
+invented for it. EOF, live Source/peer custody, complete map/memory/body checks
+and the original finite deadline remain mandatory.
+The Linux auditor permits up to 256 MiB of actual executable bytes per image
+to cover the Source-pinned Pandoc image in full. The 512 MiB backing-file and
+1 GiB backing-cohort ceilings and original observation deadline stay finite.
+
 | Module | Role |
 | --- | --- |
 | `native_analysis_boundary_replay.py` | Reconstruct retained analysis boundaries under genuine native custody. |
+| `multi_project_readback.py` | Validated per-project and shared-run readback for multi-project reporting, preserving requested project order. |
+| `native_analysis_current.py` | Fresh Current analysis execution through the complete native core controller using admitted Source, held Git root and live producer scope. |
+| `readiness_artifact_graph.py` | Walk bounded exact readiness artifact references from a snapshot, checking digest bindings and preserving strict public/native payload labels. |
 | `native_analysis_read_replay.py` | Reconstruct every authenticated actual read/write event from held Source bytes. |
 | `native_analysis_semantic_compare.py` | Compare complete authenticated analysis graphs across physical executions. |
 | `native_analysis_stage_replay.py` | Bind an analysis leaf to the one genuinely authenticated fixed stage chain. |
@@ -156,7 +212,7 @@ observations alone do not establish complete execution or a universal speedup.
 | `native_code_stability_domain.py` | Selected Code SDK objective-stability meanings under the existing join. |
 | `native_code_value_consumption.py` | Fixed Code numeric DATA reconstruction under genuine held Source custody. |
 | `native_code_value_predicate.py` | Independent scalar quadratic facts, never native or Original authority. |
-| `native_crossref_archive.py` | Actual Source-pinned official Crossref archive/executable correspondence. |
+| `native_crossref_archive.py` | Source-pinned official/source-built provider archive and actual executable correspondence. |
 | `native_crossref_closure.py` | One fixed crossref SDK role; serialized records cannot select another role. |
 | `native_crossref_exit.py` | Observe an authenticated live Darwin filter's kernel exit status before replay. |
 | `native_crossref_exit_dispatch.py` | Fixed Source-owned original-host roles for Linux and Darwin exit status. |
@@ -170,9 +226,14 @@ observations alone do not establish complete execution or a universal speedup.
 | `native_crossref_worker.py` | Actual Source-audited Pandoc filter child; stdout contains only filter JSON. |
 | `native_current_artifact_join.py` | Observe the actual artifacts of the already executed fresh Current Core. |
 | `native_current_epub_engine_data.py` | Retain the one selected EPUBCheck bundle in the separate Current root. |
+| `native_current_nomination_batch.py` | Fixed Current nomination batch with opening/middle/final Source observations and every member's original checks. |
 | `native_current_reader_inputs.py` | Immutable Current execution nominations held by the actual native reader. |
 | `native_dependency_preparation.py` | Finite official npm asset preparation, bound to exact source lock integrity. |
 | `native_environment_custody.py` | Exact selected, bounded and audited Popen environment commitments. |
+| `native_document_elf.py` | Bounded physical glibc ELF eligibility, never loaded-process acceptance. |
+| `native_document_preparation.py` | Prepare immutable source-built Linux or exact official macOS providers and retain provenance. |
+| `native_document_provider_archives.py` | Bounded complete provider archive/member DATA reconstruction, granting no authority. |
+| `native_document_provider_contracts.py` | One strict Source-owned provider/source/compiler/dependency pin selection. |
 | `native_epub_observer.py` | Real EPUBCheck and native reader conversion with exact byte custody. |
 | `native_epub_preparation.py` | Prepare the pinned official EPUBCheck bundle in a fresh owned directory. |
 | `native_epub_replay.py` | Portable replay of retained EPUB validator and reader execution custody. |
@@ -182,9 +243,12 @@ observations alone do not establish complete execution or a universal speedup.
 | `native_format_acceptance_checks.py` | Strict native byte parsers and actual bounded PDF tool observations. |
 | `native_format_acceptance_contracts.py` | Source-owned native artifact obligations, separate from existing-file discovery. |
 | `native_format_acceptance_control_validation.py` | Existing exact parser, PDF and Source-selected native control replay. |
+| `native_format_acceptance_evidence.py` | Bound artifact evidence replay: file, process, tool, pipeline and raster observations. |
 | `native_format_acceptance_results.py` | Final source identities and preservation of actual native failure outcomes. |
 | `native_format_acceptance_validation.py` | Independent native conformance reconstruction and full-acceptance refusal. |
 | `native_format_acceptance_worker.py` | Fresh core execution and native observers for one admitted public project. |
+| `native_format_acceptance_worker_artifacts.py` | Deliverable observation phase: native artifact rows, whole-PDF, Pitch pairs and primary formats. |
+| `native_format_acceptance_worker_closing.py` | Closing source, decoder, provider, host and interpreter custody after a worker run. |
 | `native_format_browser_assets.py` | Confined source-owned HTML/CSS and declared MathJax dependency closure. |
 | `native_format_browser_cdn.py` | Lock-integrity-authenticated offline responses for exact reviewed CDN URLs. |
 | `native_format_browser_child.py` | Fixed basic/semantic browser children with genuine Source and native custody. |
@@ -277,11 +341,15 @@ observations alone do not establish complete execution or a universal speedup.
 | `native_hosted_reader.py` | Cold installed Source reader with actual authenticated original custody. |
 | `native_hosted_transport_archive.py` | Closed Source-native archive bounds and confined member decoding. |
 | `native_html_hydration_ordinals.py` | Own HTML hydration ordinals in genuine body and original-source parsers. |
+| `native_html_mermaid_ordinals.py` | Carry exact ordinal markers through a verified Web Mermaid substitution. |
 | `native_hydration_reconstruction.py` | Actual Source/SDK-bound hydration and combined-byte reconstruction. |
 | `native_installed_custody_capture.py` | Observe the real cold installed SDK against its separately admitted wheel. |
 | `native_installed_invocation.py` | Cold installed SDK capture/controller invocation under the original clock. |
-| `native_installed_launcher.py` | Prepare a fresh Source4.0.1 wheel and supervise its cold native role. |
+| `native_installed_launcher.py` | Prepare a fresh Source-declared SDK wheel and supervise its cold native role. |
+| `native_installed_preflight.py` | Bounded cold installed diagnostic across all providers and one real exemplar; its incomplete scope cannot authorize publication. |
 | `native_installed_preparation.py` | Source-locked fresh wheel/runtime preparation for the genuine native launcher. |
+| `native_original_progress.py` | Fixed public phase, PID and original remaining-time diagnostics; no execution or custody authority. |
+| `native_worker_startup_diagnostics.py` | Source-owned inline startup and owner-scoped fixed execution setup boundaries through the same bounded sink; not active-callee stacks, execution acceptance or cleanup authority. |
 | `native_linux_calibre_runtime.py` | Actual Source-selected Linux Calibre package/embedded-Qt observations. |
 | `native_loader_build.py` | Compile the one Source-owned Linux auditor through the actual native ToolAPI. |
 | `native_loader_compilation_replay.py` | Exact compiler/header/body DATA reconstruction under enclosing Tool custody. |
@@ -295,7 +363,7 @@ observations alone do not establish complete execution or a universal speedup.
 | `native_mermaid_all_source_worker.py` | Thin installed-SDK entry point for the original complete28 Source component. |
 | `native_mermaid_all_sources.py` | Actual complete Source fence observation and explicitly nominated fresh reader. |
 | `native_mermaid_batch_all_sources.py` | Actual complete Source fence observation and explicitly nominated fresh reader. |
-| `native_mermaid_batch_source_reference.py` | Genuine ordered Source11 artifacts and independently owned batch readers. |
+| `native_mermaid_batch_source_reference.py` | Genuine ordered Source122 artifacts and independently owned batch readers. |
 | `native_mermaid_font_bodies.py` | Live independently nominated Source font bodies, separate from OS shaping. |
 | `native_mermaid_production_tool.py` | Retain actual Mermaid production launches inside the existing fixed stage. |
 | `native_mermaid_runtime_custody.py` | Original Mermaid/Node runtime bytes and exact observed platform-font faces. |
@@ -392,6 +460,9 @@ observations alone do not establish complete execution or a universal speedup.
 | `native_pdf_whole_source_witness.py` | Complete PDF Source occurrence predicates with actual whole-reference bytes. |
 | `native_pdf_whole_worker.py` | Fixed original whole-PDF producer sequence under the existing live Source owner. |
 | `native_pdfium_source_wheel.py` | Source-lock-authenticate nominated wheel bytes without importing its code. |
+| `native_pdfium_provider_data.py`, `native_pdfium_runtime_data.py`, `native_pdfium_revalidation.py` | Reobserve held PDFium lock, wheel, installed file and runtime DATA without granting Source or executable authority. |
+| `native_revalidation_progress.py` | Preserve original per-member and closing verification progress within existing deadlines. |
+| `original_job_outcome.py` | Fail producing jobs on incomplete required original cells; diagnostic summaries cannot grant acceptance. |
 | `native_pitch_control_custody.py` | One fixed Pitch child role in the existing Source control custodian. |
 | `native_pitch_control_mutations.py` | Single-target valid native mutations of actual configured Pitch bytes. |
 | `native_pitch_control_plan.py` | Complete Source-selected Pitch pair/page control targets, without admission. |
@@ -404,6 +475,7 @@ observations alone do not establish complete execution or a universal speedup.
 | `native_pitch_source_layout.py` | Complete current-source native Pitch package layout, theme and replay. |
 | `native_pitch_source_native.py` | Actual complete source-only Pitch PDF layout/theme/ink and portable replay. |
 | `native_pitch_source_parity.py` | Source-driven Pitch OOXML package and all-three native PDF/PPTX pair closure. |
+| `native_preflight_budget.py` | Single bounded diagnostic budget for the cold preflight clock and its launch/worker retention reserves. |
 | `native_preparation_resources.py` | Bounded owner-controlled installed preparation capacity; no cleanup authority. |
 | `native_prepared_code_readback.py` | Read exact retained original Code from actual prepared installed invocations. |
 | `native_prepared_pdfium.py` | Prepare exact Source-listed wheel DATA for the cold native provider factory. |
@@ -450,7 +522,7 @@ observations alone do not establish complete execution or a universal speedup.
 | `native_stage_child_custody.py` | Fixed nested stage role authenticated through its genuine parent ToolAPI. |
 | `native_stage_child_scope.py` | Actual fixed child scope for Source renderer records; no directory authority. |
 | `native_stage_child_worker.py` | One fixed child that independently admits Source before an existing stage. |
-| `native_stage_crossref_archive_replay.py` | Official archive readback through the genuine renderer→Crossref role. |
+| `native_stage_crossref_archive_replay.py` | Provider archive readback through the genuine renderer→Crossref role. |
 | `native_stage_loader_replay.py` | Loader readback through the actual fixed renderer/Stage role. |
 | `native_storybook_source.py` | Source-bound raster storybook checks; producer summaries are never evidence. |
 | `native_tex_section_reference.py` | Source-only standalone TeX compilation with genuine every-page references. |
@@ -461,13 +533,17 @@ observations alone do not establish complete execution or a universal speedup.
 | `native_tool_process.py` | Original native tool process observations; no Python audit label for tools. |
 | `native_tool_process_inputs.py` | Bounded native tool input/output observations shared by the real supervisor. |
 | `native_tool_producer.py` | Process-local Source-admitted producer custody, separate from portable readback. |
+| `native_validation_failure.py` | Record bounded diagnostics from the actual Stage 04 validation child, reject stale reports, and preserve the original exit status. |
 | `native_tool_replay.py` | Portable native tool readback authenticated by live original launch custody. |
+| `native_web_mermaid_comparison.py` | Hold and independently replay the authored comparison AST for Web Mermaid. |
+| `native_web_mermaid_projection.py` | Independently reconstruct the exact declared Web writer bytes from held Stage data. |
+| `native_web_mermaid_semantic_source.py` | Authenticate the projected Web operand for independent HTML observers. |
+| `native_web_mermaid_source_call.py` | Hold the two fixed Web Mermaid Pandoc readers under native Stage custody. |
 | `native_workflow_transport.py` | Validate bounded transport DATA for the Source-declared upload steps. |
 | `readiness_receipts.py` | Source-bound acceptance profiles; receipts do not establish execution provenance. |
 | `release_readiness_artifacts.py` | Native archive structure and exact public source/export parity. |
 | `release_readiness_collectors.py` | Informational local snapshots; acceptance authority comes from the required profile. |
 | `release_readiness_dependencies.py` | Bind runtime acceptance to current declared installed public providers. |
-| `release_readiness_pipeline.py` | Validate fresh completion against the actual source-owned execution plan. |
 | `release_readiness_profile.py` | Source-owned platform candidate and release acceptance requirements. |
 | `release_readiness_root_cases.py` | Source-owned Root v2 case cells and original selected-interpreter acceptance. |
 | `release_readiness_runtime.py` | Independently validate complete source/spec/process-bound public pytest cells. |
@@ -489,3 +565,64 @@ execution overlaps are refused. Browser children freeze bytecode writes only
 after their executed Source audit closes; parents still verify the exact final
 cache inventory and bytes. Unit replay DATA cannot grant original native launch
 custody; post-admission tamper coverage remains a hosted native acceptance gate.
+
+`native_stage_child_completion.py` closes one actual fixed child after ToolAPI
+return under a fresh synchronous Source boundary. Private DATA validators keep
+every original Code/SDK/PID/request/process predicate. Complete Source/Git/SDK
+closure and final physical factory/registry checks precede child publication.
+No guard spans execution, accepts callbacks or yields reusable verification.
+Public independent verification APIs remain fresh; clocks and original signed
+failure outcomes retain authority.
+
+Keep paired Crossref filter/compiler DATA in the enclosing fresh verification
+interval. Private DATA helpers must not become reusable admission, wrap native
+execution or bypass fresh public verification and live-callback custody.
+
+The combined renderer's `html` surface names the canonical Pandoc `html5`
+writer. `PANDOC_HTML_WRITER` owns that exact native filter token for both command
+construction and live filter nomination. Do not widen the paired launcher's
+exact argv check to accept aliases; all two-leg and live-original checks remain.
+
+The current-mirror Source census always freshly walks the no-follow canonical
+tree and reapplies public lexical policy. After that walk, immutable held file
+bytes may be reused, but their digest must match the fresh census, both byte
+ceilings still apply, and the final physical `SnapshotReader.unchanged()` guard
+must close the census. Never cache a validation result or merge this check across
+live tools or callbacks. The fast filesystem regression retains newly authored
+files and rejects same-size overwrites with restored mtime, Source ABA and
+symlink substitution. Local profiling is not native-format acceptance.
+
+
+Native hosted transport accepts one declared matrix scope or the complete ordered
+public roster; each receipt must match that exact completed selection. Original
+cell evidence and transport directories include the cell at creation, so distinct
+original receipts never overwrite each other. The explicit `--native-cell-union`
+reader/handoff mode authenticates every declared cell through its real collector
+and holds each custodian under the same Source and deadline. It consumes every
+original receipt and rejects conflicting shared bytes. DATA selection helpers in
+`native_cell_selection.py` grant no native authority; the full union and complete
+profile validators remain mandatory before candidate publication.
+
+
+## Current Source Mermaid profile
+
+The current Source-owned profile admits exact Mermaid CLI 12.2.0 with the
+declared Root Node 24 engine and complete Source-pinned npm lock, installed
+package manifests and dependency-body inventory. Keep the installed KaTeX
+package version separate from independently inspected bundled ESM code;
+neither an inventory nor a version label grants native or release authority.
+
+Single and ordered Source 12.2 references retain the licensed Source fonts,
+default theme, white background, 1400x900 viewport, scale 1 and disabled Mermaid
+font embedding. Every original still requires actual Node 24 proof, live
+before/after library observations, independent paint/font/topology checks,
+finite pixel and storage budgets, process custody and the original clock.
+The historical 11.16.0 and 12.0.0 render profiles remain distinct; the current
+profile cannot enter the historical 12 path with weaker font obligations.
+The historical Office CLI observer explicitly refuses 12.2 before creating
+output evidence; current native consumers use the full Source-owned API.
+
+The native manuscript census reports the canonical project and escaped
+repository-relative path if an admitted input exceeds the original size limit
+or differs from its original bytes. Use the reason and path in the same
+original failure receipt when inspecting source and rendered input custody.

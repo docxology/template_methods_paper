@@ -1,6 +1,7 @@
 """LaTeX multi-pass compilation pipeline."""
 
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -132,11 +133,23 @@ def _check_fatal_error(
         "Emergency stop",
         "That makes 100 errors",
         "TeX capacity exceeded",
+        # Measured authored overflow cannot be repaired by another compiler pass.
+        "Package paperfrontmatter Error: paper.frontmatter page overflow",
     )
     has_fatal_marker = any(marker in log_content for marker in fatal_markers)
     is_fatal_exit = result.returncode != 0
 
     if has_fatal_marker or (final_pass and is_fatal_exit):
+        stdout_log = log_file.with_name("_latex_stdout.log")
+        stdout_context = {"stdout_log_file": str(stdout_log)}
+        try:
+            with stdout_log.open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, stream.tell() - 8000))
+                stdout_lines = stream.read(8000).decode("utf-8", errors="replace").splitlines()
+            stdout_context["stdout_tail"] = "\n".join(stdout_lines[-20:])[-2000:]
+        except OSError:
+            pass  # Diagnostic retention must not mask the original compiler failure.
         if log_file.exists():
             missing_pkg = parse_missing_latex_package_from_log(log_file)
             if missing_pkg:
@@ -146,22 +159,40 @@ def _check_fatal_error(
                         "package": missing_pkg,
                         "source": str(combined_tex),
                         "log_file": str(log_file),
+                        **stdout_context,
                     },
                 )
 
-            log_tail = "\n".join(log_content.splitlines()[-20:])
+            log_lines = log_content.splitlines()
+            log_tail = "\n".join(log_lines[-20:])
+            first_error_index = next(
+                (
+                    index
+                    for index, line in enumerate(log_lines)
+                    if line.startswith("!") or (re.match(r"^.+:\d+:\s", line) and "Warning" not in line)
+                ),
+                None,
+            )
+            error_context = {}
+            if first_error_index is not None:
+                error_context = {
+                    "first_error": "\n".join(log_lines[first_error_index : first_error_index + 12])[:2000],
+                    "first_error_log_line": first_error_index + 1,
+                }
             raise RenderingError(
                 f"LaTeX compilation failed after pass {pass_num}",
                 context={
                     "source": str(combined_tex),
                     "log_file": str(log_file),
                     "returncode": result.returncode,
+                    **stdout_context,
+                    **error_context,
                     "last_error": log_tail or (result.stderr[:500] if result.stderr else "No stderr"),
                 },
             )
         raise RenderingError(
             f"LaTeX compilation failed (pass {pass_num})",
-            context={"source": str(combined_tex), "output": str(output_file)},
+            context={"source": str(combined_tex), "output": str(output_file), **stdout_context},
         )
     if is_fatal_exit:
         logger.warning(
@@ -211,6 +242,34 @@ def _recover_invalid_pdf(
             "PDF still structurally invalid after recovery pass",
             context={"source": str(combined_tex), "output": str(temp_pdf)},
         )
+
+
+def _bibliography_requested(aux_file: Path) -> bool:
+    """Read actual compiler requests, including citations in included aux files."""
+    pending = [aux_file]
+    seen: set[Path] = set()
+    auxiliary = aux_file
+    try:
+        while pending:
+            auxiliary = pending.pop()
+            resolved = auxiliary.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            with auxiliary.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    command = line.lstrip()
+                    if re.match(r"\\citation\s*(?:\{|$)", command):
+                        return True
+                    included = re.match(r"\\@input\s*\{([^}]*)\}", command)
+                    if included:
+                        pending.append(aux_file.parent / included.group(1))
+    except OSError as error:
+        raise RenderingError(
+            "Could not inspect compiler bibliography requests",
+            context={"auxiliary": str(auxiliary)},
+        ) from error
+    return False
 
 
 def compile_latex_manuscript(
@@ -263,6 +322,9 @@ def compile_latex_manuscript(
 
     try:
         temp_pdf = output_dir / "_combined_manuscript.pdf"
+        if temp_pdf.resolve() == output_file.resolve():
+            raise RenderingError("Final PDF must not alias the compilation staging path")
+        temp_pdf.unlink(missing_ok=True)
 
         # Phase 1: Clean stale auxiliary files
         _clean_stale_aux_files(output_dir, tex_stem)
@@ -289,13 +351,19 @@ def compile_latex_manuscript(
             )
 
         # Phase 3: Bibliography processing
-        if bib_exists:
+        if bib_exists and _bibliography_requested(output_dir / f"{tex_stem}.aux"):
             logger.info("  Bibliography processing...")
-            try:
-                process_bibliography(combined_tex, output_dir, bib_files)
-            except Exception as bib_error:  # noqa: BLE001
-                logger.warning(f"  Bibliography processing failed: {bib_error}")
-                logger.warning("  Continuing PDF generation without bibliography processing")
+            if not process_bibliography(combined_tex, output_dir, bib_files):
+                raise RenderingError(
+                    "Bibliography processing failed; PDF was not published",
+                    context={
+                        "source": str(combined_tex),
+                        "output": str(output_file),
+                        "log_file": str(output_dir / f"{tex_stem}.blg"),
+                    },
+                )
+        elif bib_exists:
+            logger.info("  No bibliography entries requested; skipping BibTeX")
 
         # Phase 4: Additional compilation passes (2-4)
         for run in range(1, MAX_LATEX_PASSES):
@@ -337,11 +405,6 @@ def compile_latex_manuscript(
                 canonicalize_pdf_for_determinism(output_file, repo_root=output_dir)
                 log_pdf_success(output_file, source_files, start_time)
                 _remove_luamml_mathml_cache(output_dir)
-            return output_file
-        elif output_file.exists():
-            canonicalize_pdf_for_determinism(output_file, repo_root=output_dir)
-            log_pdf_success(output_file, source_files, start_time)
-            _remove_luamml_mathml_cache(output_dir)
             return output_file
         else:
             raise RenderingError(

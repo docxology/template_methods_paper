@@ -6,7 +6,7 @@
       "qualified_name": "templates/template_active_inference",
       "title": "template_active_inference",
       "use_when": "Use this template when **several independent research tracks must compose into one manuscript whose claims stay consistent where the tracks overlap** — here: a closed-form analytical oracle, a pymdp simulation harness, a Lean formalization boundary, and shared GNN/ontology notation.",
-      "test_file_count": 82,
+      "test_file_count": 84,
       "coverage_floor": 90
     },
     {
@@ -22,7 +22,7 @@
       "qualified_name": "templates/template_autoresearch_project",
       "title": "template_autoresearch_project",
       "use_when": "Use this template when you need a **bounded, offline AutoResearch loop**: deterministic ML candidate evaluation over a fixed local dataset, with evidence-linked claims, machine-readable ledgers, artifact-integrity manifests, and deferred human-review gates.",
-      "test_file_count": 23,
+      "test_file_count": 22,
       "coverage_floor": 90
     },
     {
@@ -182,7 +182,7 @@
       "qualified_name": "templates/template_template",
       "title": "Template: Meta-Research Project",
       "use_when": "Use this template when your research subject is **the repository itself** — programmatic introspection of architecture, pipeline DAGs, module inventories, and security layers, rendered as a manuscript whose every metric is computed live (autopoietic: the paper regenerates itself from the code it describes).",
-      "test_file_count": 10,
+      "test_file_count": 11,
       "coverage_floor": 90
     },
     {

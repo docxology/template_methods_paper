@@ -47,6 +47,7 @@ class PaperConfig(TypedDict, total=False):
     """Configuration for a paper's base metadata."""
 
     title: str
+    frontmatter: list[str]
     cover: _CoverConfig
 
 
@@ -69,6 +70,7 @@ class PublicationConfig(TypedDict, total=False):
     """Configuration for a paper's publication details."""
 
     doi: str
+    software_doi: str | None
 
 
 class TranslationsConfig(TypedDict, total=False):
@@ -229,6 +231,12 @@ def generate_manuscript_config_schema(
             "type": "object",
             "properties": {
                 "title": {"type": "string"},
+                "frontmatter": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "uniqueItems": True,
+                    "description": "Ordered single-page paper sources between cover and contents",
+                },
                 "cover": {
                     "type": "object",
                     "properties": {
@@ -260,6 +268,7 @@ def generate_manuscript_config_schema(
             "type": "object",
             "properties": {
                 "doi": {"type": "string"},
+                "software_doi": {"type": ["string", "null"]},
             },
             "additionalProperties": True,
         },

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from infrastructure.core.logging.utils import get_logger
-from infrastructure.core.project_paths import validate_project_name
+from infrastructure.core.project_paths import BARE_PROJECT_LOCATIONS, validate_project_name
 
 # Re-export all schema types so existing imports continue to work
 from infrastructure.core.config.schema import (  # noqa: F401
@@ -59,7 +59,6 @@ _PANDOC_FRONTMATTER_KEYS = frozenset(
         "fail_on_missing",
     }
 )
-_PUBLIC_EXEMPLAR_CONFIG_KEYS = frozenset({"gold_refinement", "madlib"})
 
 try:
     import yaml
@@ -67,6 +66,25 @@ try:
     YAML_AVAILABLE = True
 except ImportError:
     YAML_AVAILABLE = False
+
+
+def _declared_project_config_keys(config_path: Path | str) -> frozenset[str]:
+    """Return the extra top-level keys the owning project declares for itself.
+
+    ``[tool.template].config_keys`` in the project's ``pyproject.toml`` names the
+    config blocks that project owns (for example a domain-specific settings
+    block). Reading the declaration keeps this loader data-driven: a fork adds a
+    key by declaring it, never by editing Layer 1.
+    """
+    if not config_path:
+        return frozenset()
+    path = Path(config_path)
+    manuscript = path.parent
+    root = manuscript.parent if manuscript.name == "manuscript" else manuscript
+    from infrastructure.core.project_pyproject import load_project_pyproject
+
+    declared = load_project_pyproject(root)
+    return frozenset(declared.declared_config_keys) if declared is not None else frozenset()
 
 
 def validate_config_keys(
@@ -103,7 +121,11 @@ def validate_config_keys(
     canonical_keys.update(get_project_schema_extensions("").keys())
     # Standard Pandoc-flat frontmatter keys (csl, link-citations, chapters, …).
     canonical_keys.update(_PANDOC_FRONTMATTER_KEYS)
-    canonical_keys.update(_PUBLIC_EXEMPLAR_CONFIG_KEYS)
+    # A project owns its extra top-level keys: read them from its own
+    # `[tool.template].config_keys` declaration instead of naming exemplars here.
+    declared = _declared_project_config_keys(config_path)
+    if declared:
+        canonical_keys.update(declared)
     known_keys = frozenset(canonical_keys)
     warnings: list[str] = []
 
@@ -170,13 +192,19 @@ def load_config(
     try:
         with open(config_path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
-            if isinstance(data, dict):
-                validate_config_keys(
-                    data,
+            if not isinstance(data, dict):
+                logger.warning(
+                    "Config %s has non-mapping top level (%s); expected a YAML mapping",
                     config_path,
-                    project_name=resolved_project,
-                    strict=strict,
+                    type(data).__name__,
                 )
+                return None
+            validate_config_keys(
+                data,
+                config_path,
+                project_name=resolved_project,
+                strict=strict,
+            )
             return cast(ManuscriptConfig, data)
     except FileNotFoundError:
         return None
@@ -191,8 +219,9 @@ def load_config(
 def _infer_project_name_from_path(config_path: Path) -> str:
     """Infer a project name from a config path's layout.
 
-    Looks for a ``…/<parent>/<project_name>/manuscript/config.yaml`` pattern.
-    Returns an empty string when the layout doesn't match. Recognized parents
+    Recognizes ``manuscript/`` and ``docs/manuscript/`` under a project.
+    Direct manuscript paths take precedence when a project is named ``docs``.
+    Returns an empty string for other layouts. Recognized parents
     are ``projects`` itself plus the typed lifecycle subfolders under it
     (``active``, ``working``, ``ongoing``, ``published``, ``archive``, ``other``,
     ``templates``) — e.g. ``projects/active/<name>/manuscript/config.yaml`` or
@@ -209,13 +238,18 @@ def _infer_project_name_from_path(config_path: Path) -> str:
         "other",
         "templates",
     }
-    for idx, part in enumerate(parts):
-        if part in candidates and idx + 2 < len(parts) and parts[idx + 2] == "manuscript":
-            return parts[idx + 1]
+    for directory in (("manuscript",), ("docs", "manuscript")):
+        for idx, part in enumerate(parts):
+            if part in candidates and parts[idx + 2 : idx + 2 + len(directory)] == directory:
+                return parts[idx + 1]
     return ""
 
 
-def get_config_as_dict(repo_root: Path | str, respect_existing: bool = False) -> dict[str, str]:
+def get_config_as_dict(
+    repo_root: Path | str,
+    respect_existing: bool = False,
+    project_name: str | None = None,
+) -> dict[str, str]:
     """Get configuration as a dictionary of key-value pairs.
 
     Loads configuration from project/manuscript/config.yaml.
@@ -223,6 +257,7 @@ def get_config_as_dict(repo_root: Path | str, respect_existing: bool = False) ->
     Args:
         repo_root: Root directory of the repository
         respect_existing: If True, filter out keys already set in os.environ
+        project_name: Optional explicit project to load; auto-detected when None.
 
     Returns:
         Dictionary of configuration values (PROJECT_TITLE, AUTHOR_NAME, etc.)
@@ -230,7 +265,7 @@ def get_config_as_dict(repo_root: Path | str, respect_existing: bool = False) ->
     repo_root = Path(repo_root)
 
     # Find config file at standard location
-    config_path = find_config_file(repo_root)
+    config_path = find_config_file(repo_root, project_name=project_name)
     if not config_path:
         return {}
 
@@ -279,8 +314,8 @@ def find_config_file(
 
     Args:
         repo_root: Root directory of the repository.
-        project_name: Name of the project; if None, the first config found under
-                      ``<projects_dir>/*/manuscript/`` is returned.
+        project_name: Bare or qualified project name. If omitted, exactly one
+                      manuscript config must exist under ``projects_dir``.
         projects_dir: Name of the active projects directory (default: ``'projects'``).
 
     Returns:
@@ -297,36 +332,35 @@ def find_config_file(
             logger.warning("Ignoring unsafe project name %r: %s", project_name, exc)
             return None
 
-        direct = projects_root.joinpath(*normalized_name.split("/"), "manuscript", "config.yaml")
-        if direct.is_file():
-            return direct
+        if "/" in normalized_name:
+            direct = projects_root.joinpath(*normalized_name.split("/"), "manuscript", "config.yaml")
+            return direct if direct.is_file() else None
 
-        # Bare names must also resolve canonical nested exemplars and
-        # lifecycle trees. Prefer the same active/working/flat/templates order
-        # used by project-path resolution, then refuse a genuinely ambiguous
-        # match instead of silently choosing filesystem order.
-        candidates = sorted(
+        candidates = {
             path
             for path in projects_root.rglob("config.yaml")
             if path.parent.name == "manuscript" and path.parent.parent.name == normalized_name
-        )
+        }
+        # rglob does not descend through managed project-leaf symlinks.
+        for location in BARE_PROJECT_LOCATIONS:
+            lane = projects_root / location
+            manuscript = lane / normalized_name / "manuscript"
+            if location and (lane.is_symlink() or manuscript.is_symlink()):
+                continue
+            direct = manuscript / "config.yaml"
+            if direct.is_file():
+                candidates.add(direct)
         if not candidates:
             return None
 
+        precedence = {location: index for index, location in enumerate(BARE_PROJECT_LOCATIONS)}
+
         def priority(path: Path) -> int:
-            relative = path.relative_to(projects_root).parts
-            if relative and relative[0] == "active":
-                return 0
-            if relative and relative[0] == "working":
-                return 1
-            if relative and relative[0] == "templates":
-                return 3
-            if len(relative) == 3:
-                return 2
-            return 4
+            parts = path.parent.parent.relative_to(projects_root).parts
+            return precedence.get(parts[0] if len(parts) > 1 else "", len(precedence))
 
         best_priority = min(priority(path) for path in candidates)
-        best = [path for path in candidates if priority(path) == best_priority]
+        best = sorted(path for path in candidates if priority(path) == best_priority)
         if len(best) == 1:
             return best[0]
         logger.warning("Ambiguous config for project %r: %s", project_name, ", ".join(map(str, best)))
@@ -335,10 +369,10 @@ def find_config_file(
     # Unqualified discovery is intentionally fail-closed. A repository with
     # multiple project configs must provide a project name rather than letting
     # the first glob result select an arbitrary manuscript.
-    candidates = sorted(path for path in projects_root.rglob("config.yaml") if path.parent.name == "manuscript")
-    if len(candidates) == 1:
-        return candidates[0]
-    if candidates:
+    unnamed_candidates = sorted(path for path in projects_root.rglob("config.yaml") if path.parent.name == "manuscript")
+    if len(unnamed_candidates) == 1:
+        return unnamed_candidates[0]
+    if unnamed_candidates:
         logger.warning(
             "Multiple manuscript configs found under %s; pass project_name explicitly",
             projects_root,

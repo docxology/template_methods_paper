@@ -41,6 +41,7 @@ from infrastructure.reporting.native_source_external_admission import (
 from infrastructure.reporting.native_source_provider_bootstrap import (
     CLOSURE_SCHEMA,
     format_selected_sdk_native_bootstrap,
+    native_project_audit_roots,
 )
 from infrastructure.reporting.readiness_receipts import source_fingerprint
 from infrastructure.reporting.release_readiness_profile import required_profile
@@ -53,7 +54,7 @@ from infrastructure.reporting.release_readiness_snapshot import json_object_from
 from infrastructure.reporting.native_full_worker_pdfium import (
     NativePDFiumSelection,
     NativePDFiumProvider,
-    admit_full_worker_pdfium_provider,
+    admit_full_worker_pdfium_providers,
     pdfium_worker_arguments,
     retained_pdfium_code_sources,
 )
@@ -118,6 +119,13 @@ class NativeReaderOperation:
 
     def __post_init__(self) -> None:
         remaining(self.deadline)
+        # Freeze nominated maps before Source I/O; each held member still
+        # undergoes genuine physical revalidation in this construction window.
+        object.__setattr__(self, "originals", types.MappingProxyType(dict(self.originals)))
+        object.__setattr__(self, "pdfium_providers", types.MappingProxyType(dict(self.pdfium_providers)))
+        object.__setattr__(
+            self, "pdfium_runtime_admissions", types.MappingProxyType(dict(self.pdfium_runtime_admissions))
+        )
         if self.current_analysis is not None:
             from infrastructure.reporting.native_current_reader_inputs import NativeCurrentAnalysisInputs
 
@@ -134,27 +142,18 @@ class NativeReaderOperation:
 
             if not isinstance(self.office_reader_selection, NativeOfficeReaderSelection):
                 raise ValueError("native reader requires an independently supplied typed Office selection")
-        from infrastructure.reporting.native_office_diagram_runtime import PDFiumRuntimeAdmission
+        from infrastructure.reporting.native_pdfium_revalidation import validate_reader_runtime_binding
 
         for scope, runtime in self.pdfium_runtime_admissions.items():
-            provider = self.pdfium_providers.get(scope)
-            if (
-                not isinstance(runtime, PDFiumRuntimeAdmission)
-                or not isinstance(provider, NativePDFiumProvider)
-                or runtime.source is not self.source
-                or runtime.scope != scope
-                or runtime.site != provider.selection.site
-                or runtime.wheel != provider.selection.wheel
-                or runtime.owner_pid != os.getpid()
-                or runtime.deadline != self.deadline
-            ):
-                raise ValueError("native reader needs its actual per-scope preimport PDFium runtime owner")
-            runtime.verify()
-        object.__setattr__(self, "originals", types.MappingProxyType(dict(self.originals)))
-        object.__setattr__(self, "pdfium_providers", types.MappingProxyType(dict(self.pdfium_providers)))
-        object.__setattr__(
-            self, "pdfium_runtime_admissions", types.MappingProxyType(dict(self.pdfium_runtime_admissions))
-        )
+            validate_reader_runtime_binding(
+                self.source, self.pdfium_providers.get(scope), runtime, scope=scope, deadline=self.deadline
+            )
+        if self.pdfium_runtime_admissions:
+            from infrastructure.reporting.native_pdfium_revalidation import verify_reader_runtime_batch
+
+            verify_reader_runtime_batch(
+                self.source, tuple(self.pdfium_runtime_admissions.values()), deadline=self.deadline
+            )
 
     def verify(self, reader: SnapshotReader) -> None:
         remaining(self.deadline)
@@ -202,13 +201,17 @@ def admit_native_source_operation(
 
 
 def _require_installed_sdk(raw: bytes) -> None:
+    from infrastructure import __version__ as installed_version
+
     selected = json_object_from_bytes(raw)
     distribution = selected.get("distribution")
     if selected.get("binding_kind") != "installed-distribution" or not isinstance(distribution, dict):
         raise ProjectionSourceUnsupported(
             "native joint source execution requires genuine selected installed SDK custody"
         )
-    if distribution.get("name") != "research-project-template" or distribution.get("version") != "4.0.1":
+    # Actual loaded SDK metadata/Source equality is enforced by the unchanged
+    # implementation-custody and genuine public-reference admission guards.
+    if distribution.get("name") != "research-project-template" or distribution.get("version") != installed_version:
         raise ValueError("native selected SDK distribution identity is invalid")
 
 
@@ -241,18 +244,11 @@ def admit_native_reader_operation(
     This factory never derives them from receipt fields or starts a clock.
     """
     source = admit_native_source_operation(root, sdk, run_id=run_id, deadline=deadline, environment=environment)
-    providers = {
-        scope: admit_full_worker_pdfium_provider(pdfium_selection, source, scope=scope, deadline=deadline)
-        for scope in originals
-    }
-    from infrastructure.reporting.native_office_diagram_runtime import admit_pdfium_runtime
+    selections = tuple((scope, pdfium_selection) for scope in originals)
+    providers = admit_full_worker_pdfium_providers(source, selections, deadline=deadline)
+    from infrastructure.reporting.native_office_diagram_runtime import admit_pdfium_runtimes
 
-    runtimes = {
-        scope: admit_pdfium_runtime(
-            source, scope=scope, site=provider.selection.site, wheel=provider.selection.wheel, deadline=deadline
-        )
-        for scope, provider in providers.items()
-    }
+    runtimes = admit_pdfium_runtimes(source, selections, deadline=deadline)
     operation = NativeReaderOperation(
         source,
         deadline,
@@ -572,6 +568,7 @@ def validate_original_joint_launch(
             root / inputs["closure"]["directory"],
             _identity_pair(inputs["closure"]["identity"]),
             specification["deadline_monotonic"],
+            project_audit_roots=native_project_audit_roots(current, original.scope, original_root=root),
         ),
         *args,
     ]
@@ -641,10 +638,13 @@ def validate_retained_sdk_closure(
     inputs = specification["source_inputs"]
     origin_root = Path(observation["current_mirror"]["root"])
     origin_sdk = Path(observation["selected_sdk"]["package_root"])
+    project_roots = native_project_audit_roots(
+        operation.source.bindings.current_root, original.scope, original_root=origin_root
+    )
     prefix = raw.get("prefix")
     if (
         raw.get("selected_sdk_package_root") != str(origin_sdk)
-        or raw.get("source_roots") != [str(origin_sdk), *inputs["provider_roots"]]
+        or raw.get("source_roots") != [str(origin_sdk), *inputs["provider_roots"], *map(str, project_roots)]
         or raw.get("original_operation_deadline") != specification["deadline_monotonic"]
         or not isinstance(prefix, str)
         or not Path(prefix).is_absolute()
@@ -694,6 +694,11 @@ def validate_retained_sdk_closure(
         for key, digest in sdk_files.items()
         if key.startswith("infrastructure/") and key.endswith(".py")
     }
+    for name, kind, digest in operation.source.source_records:
+        if kind == "file" and name.endswith(".py"):
+            path = origin_root / name
+            if any(path.is_relative_to(root) for root in project_roots):
+                expected_sources[str(path)] = digest
     from infrastructure.project.installed_acceptance_artifacts import (
         inspect_wheel_bytes,
     )
@@ -758,7 +763,9 @@ def validate_retained_sdk_closure(
             or filename in seen_sources
             or expected_sources.get(filename) != hashlib.sha256(source).hexdigest()
         ):
-            raise ValueError("native retained executed source differs from independently admitted SDK/provider bytes")
+            raise ValueError(
+                "native retained executed source differs from independently admitted Source/SDK/provider bytes"
+            )
         seen_sources.add(filename)
         runs = row["runs"]
         if not isinstance(runs, list) or not runs:

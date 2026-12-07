@@ -8,6 +8,7 @@ analysis, domain, registry, custom-writer and native-consumption requirements.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import tempfile
 from dataclasses import dataclass
@@ -25,10 +26,19 @@ from infrastructure.rendering._combined_exports import combined_source_files
 from infrastructure.rendering._pdf_combined_markdown import preprocess_combined_markdown
 from infrastructure.rendering._pdf_mermaid import _MERMAID_BLOCK_RE
 from infrastructure.rendering._pdf_title_page_config import _rendering_options
+from infrastructure.rendering._paper_frontmatter import (
+    declared_frontmatter,
+    compose_frontmatter,
+)
 from infrastructure.rendering.manuscript_composition import COMPOSITION_RELATIVE_PATH, read_manuscript_composition
 from infrastructure.rendering.manuscript_discovery import discover_manuscript_files
-from infrastructure.rendering.manuscript_hydration_replay import combine_held_manuscripts, require_shared_hydration
+from infrastructure.rendering.manuscript_hydration_replay import (
+    SharedHydrationWriter,
+    combine_held_manuscripts,
+    require_shared_hydration,
+)
 from infrastructure.rendering._web_markdown_preprocess import html_safe_markdown
+from infrastructure.rendering._web_source_context import compose_web_source_context
 from infrastructure.reporting.native_format_joint_source import require_native_operation
 from infrastructure.reporting.native_selected_manuscript_transforms import (
     PROJECT_WRITERS,
@@ -49,6 +59,102 @@ REMAINING = (
     "source-owned-complete-registry-reconstruction-and-original-stage-custody",
     "complete-native-semantic-and-visual-consumption-of-reconstructed-source-occurrences",
 )
+
+_PROSE_SCOPE = "templates/template_prose_project"
+
+_HYDRATED_CALLERS = {
+    "templates/template_advanced_literature_review": (
+        "scripts/05_inject_variables.py",
+        SharedHydrationWriter.HYDRATED_WORD_TREE,
+    ),
+    "templates/template_literature_meta_analysis": (
+        "scripts/05_inject_variables.py",
+        SharedHydrationWriter.HYDRATED_WORD_TREE,
+    ),
+    "templates/template_autoresearch_project": (
+        "src/template_autoresearch_project/loop/settlement.py",
+        SharedHydrationWriter.HYDRATED_UPPERCASE_TREE,
+    ),
+}
+_RESOLVED_CALLERS = frozenset(
+    {
+        "templates/template_autopoiesis",
+        "templates/template_code_project",
+        "templates/template_experiment_tree",
+        "templates/template_gold_refinement",
+        "templates/template_madlib",
+        "templates/template_methods_paper",
+        "templates/template_pools_rules_tools",
+        _PROSE_SCOPE,
+        "templates/template_sia",
+    }
+)
+
+
+_PROSE_VARIABLE_MODULE = "src/template_prose_project/manuscript/manuscript_variables.py"
+_PROSE_VARIABLE_TYPES = {
+    "config_title": str,
+    "total_words": int,
+    "total_sentences": int,
+    "total_paragraphs": int,
+    "avg_grade_level": float,
+    "avg_reading_ease": float,
+    "avg_gunning_fog": float,
+    "citation_count": int,
+    "files_analysed": int,
+    "longest_section_words": int,
+    "shortest_section_words": int,
+}
+
+
+def shared_hydration_writer_values(scope: str, values: dict[str, Any]) -> dict[str, Any]:
+    """Replay the actual Prose caller's typed projection before shared substitution."""
+    if scope != _PROSE_SCOPE:
+        return values
+    if values.keys() != _PROSE_VARIABLE_TYPES.keys() or any(
+        type(values[key]) is not expected for key, expected in _PROSE_VARIABLE_TYPES.items()
+    ):
+        raise ValueError("Prose hydration needs the exact original typed variables")
+    if any(not math.isfinite(value) for value in values.values() if type(value) is float):
+        raise ValueError("Prose hydration needs finite values for its original readability metrics")
+    return {key.upper(): str(value) for key, value in values.items()}
+
+
+def source_manuscript_hydration_writer(
+    source: NativeSourceContext, scope: str, reader: SnapshotReader
+) -> tuple[SharedHydrationWriter | None, dict[str, Any] | None]:
+    """Select only fixed actual Source callers, never a receipt or byte match.
+
+    The enclosing native operation authenticates the complete Source and SDK.
+    These exact held caller/implementation bindings make that transformation
+    edge explicit and are independently re-read by every occurrence consumer.
+    """
+    if not isinstance(source, NativeSourceContext) or reader.root != source.bindings.current_root:
+        raise ValueError("hydration writer selection needs its actual admitted Source")
+    if scope in _HYDRATED_CALLERS:
+        caller, writer = _HYDRATED_CALLERS[scope]
+    elif scope in _RESOLVED_CALLERS:
+        caller, writer = "scripts/z_generate_manuscript_variables.py", SharedHydrationWriter.RESOLVED_TREE
+    else:
+        return None, None
+    input_paths = [
+        f"projects/{scope}/{caller}",
+        "infrastructure/rendering/manuscript_injection.py",
+        "infrastructure/core/files/portability.py",
+    ]
+    if scope == _PROSE_SCOPE:
+        input_paths.append(f"projects/{scope}/{_PROSE_VARIABLE_MODULE}")
+    inputs = []
+    for relative in input_paths:
+        item = reader.read(relative)
+        if item.content != source.reference.read(relative):
+            raise ValueError("hydration writer differs from independently admitted complete Source")
+        inputs.append(_binding(item))
+    return writer, {
+        "algorithm": writer.value,
+        "source_binding": [source.reference.commit, source.reference.source_identity],
+        "inputs": inputs,
+    }
 
 
 def _binding(item: ArtifactSnapshot) -> dict[str, Any]:
@@ -77,7 +183,12 @@ def _pdf_body(
     externally authenticated replay, never by deserializing its graph hash.
     """
     separator = "\n```{=latex}\n\\newpage\n```\n" if _rendering_options(settings)["section_breaks"] else ""
-    joined = combine_held_manuscripts(bodies, separator=separator)
+    names = declared_frontmatter(settings)
+    joined = (
+        compose_frontmatter(bodies, len(names), separator).encode()
+        if names
+        else combine_held_manuscripts(bodies, separator=separator)
+    )
     rewritten, mermaid_rows, mermaid_gaps = reconstruct_inline_mermaid_source(joined, scope, reader, deadline=deadline)
     if rewritten is None:
         return None, mermaid_rows, mermaid_gaps
@@ -90,6 +201,46 @@ def _pdf_body(
         body = preprocess_combined_markdown(rewritten.decode(), manuscript_dir=work).content.encode()
     remaining(deadline)
     return body, mermaid_rows, mermaid_gaps
+
+
+def _combined_body(
+    algorithm: str,
+    bodies: tuple[bytes, ...],
+    settings: dict[str, Any] | None,
+    pdf_body: bytes | None,
+) -> bytes | None:
+    """Reconstruct exactly the named composition; old identifiers keep their bytes."""
+    names = declared_frontmatter(settings)
+    match algorithm:
+        case "web-renderer-combine-v1":
+            if names:
+                raise ValueError("legacy web composition cannot label paper.frontmatter bytes")
+            joined = combine_held_manuscripts(bodies, separator="\n---\n\n")
+            return html_safe_markdown(joined.decode(), render_citations=False).encode()
+        case "shared-combined-markdown-v1":
+            if names:
+                raise ValueError("legacy shared composition cannot label paper.frontmatter bytes")
+            return pdf_body
+        case "web-renderer-paper-frontmatter-v1":
+            if not names:
+                raise ValueError("paper.frontmatter web composition requires its declared partition")
+            return html_safe_markdown(
+                compose_frontmatter(bodies, len(names), "\n---\n\n"), render_citations=False
+            ).encode()
+        case "web-renderer-source-context-v2":
+            if names:
+                raise ValueError("plain web source context cannot label paper.frontmatter bytes")
+            return html_safe_markdown(compose_web_source_context(bodies), render_citations=False).encode()
+        case "web-renderer-paper-source-context-v2":
+            if not names:
+                raise ValueError("paper web source context requires its declared partition")
+            return html_safe_markdown(compose_web_source_context(bodies, len(names)), render_citations=False).encode()
+        case "shared-paper-frontmatter-markdown-v1":
+            if not names:
+                raise ValueError("paper.frontmatter shared composition requires its declared partition")
+            return pdf_body
+        case _:
+            raise ValueError("unsupported Source composition algorithm")
 
 
 def _reconstruct(
@@ -135,6 +286,9 @@ def _reconstruct(
     variables = None
     values: dict[str, Any] = {}
     project_writer = None
+    writer, writer_binding = (None, None)
+    if consumed_root == project / "output/manuscript":
+        writer, writer_binding = source_manuscript_hydration_writer(source, scope, reader)
     if consumed_root == project / "output/manuscript":
         variable_name = "metrics.json" if scope == "templates/template_template" else "manuscript_variables.json"
         variable_path = project / "output/data" / variable_name
@@ -145,8 +299,10 @@ def _reconstruct(
                 project_writer = reader.read(f"projects/{scope}/{PROJECT_WRITERS[scope]}")
                 if source.reference.read(project_writer.relative) != project_writer.content:
                     raise ValueError("custom hydration writer differs from independently admitted complete Source")
-            elif any(not isinstance(key, str) or not isinstance(value, str) for key, value in values.items()):
-                raise ValueError("standard shared hydration needs the exact flat string-valued original variables")
+            else:
+                values = shared_hydration_writer_values(scope, values)
+                if any(not isinstance(key, str) or not isinstance(value, str) for key, value in values.items()):
+                    raise ValueError("standard shared hydration needs the exact flat string-valued original variables")
     bookend_absences: list[Path] = []
     rows = []
     bodies = []
@@ -209,10 +365,16 @@ def _reconstruct(
             if source.reference.read(original.relative) != original.content:
                 raise ValueError("hydration authored manuscript differs from independently admitted Source")
             row["source"] = _binding(original)
-            if variables is None:
-                if original.content != item.content:
-                    raise ValueError("direct Source manuscript body differs from actual consumed source")
-                row["transformation"] = "exact-authored-source-body"
+            if variables is None or writer is SharedHydrationWriter.RESOLVED_TREE and path.name == "preamble.md":
+                if writer in {SharedHydrationWriter.HYDRATED_UPPERCASE_TREE, SharedHydrationWriter.HYDRATED_WORD_TREE}:
+                    rebuilt = require_shared_hydration(original.content, {}, item.content, writer=writer)
+                    row["transformation"] = "Source-normalized-authored-body"
+                    row["writer"] = writer_binding
+                    row["hydration"] = rebuilt.data()
+                else:
+                    if original.content != item.content:
+                        raise ValueError("direct Source manuscript body differs from actual consumed source")
+                    row["transformation"] = "exact-authored-source-body"
             elif project_writer is not None:
                 # Template's numbered chapters are substituted; ancillary
                 # manuscript text is copied verbatim by the same Source writer.
@@ -228,8 +390,11 @@ def _reconstruct(
                 row["transformation"] = "Source-selected-project-authored-hydration"
                 row["project_hydration"] = {**custom[1], "writer": _binding(project_writer)}
             else:
-                rebuilt = require_shared_hydration(original.content, values, item.content)
+                if writer is None:
+                    raise ValueError("shared hydration lacks an implemented actual Source writer route")
+                rebuilt = require_shared_hydration(original.content, values, item.content, writer=writer)
                 row["transformation"] = "shared-uppercase-token-hydration"
+                row["writer"] = writer_binding
                 row["hydration"] = rebuilt.data()
         rows.append(row)
     combined = reader.read(f"projects/{scope}/{parsed.combined_path}")
@@ -250,12 +415,7 @@ def _reconstruct(
     gaps.extend(mermaid_gaps)
     if pdf_body is None:
         gaps.append("authenticated-generated-mermaid-assets-to-combined-source-transformation")
-    reconstructed: bytes | None
-    if parsed.algorithm == "web-renderer-combine-v1":
-        joined = combine_held_manuscripts(tuple(bodies), separator="\n---\n\n")
-        reconstructed = html_safe_markdown(joined.decode(), render_citations=False).encode()
-    else:
-        reconstructed = pdf_body
+    reconstructed = _combined_body(parsed.algorithm, tuple(bodies), settings, pdf_body)
     if reconstructed is not None and reconstructed != combined.content:
         raise ValueError("native combined manuscript differs from actual complete Source composition/preprocessing")
     body = {
@@ -273,7 +433,11 @@ def _reconstruct(
         "dotted_variables": None if dotted_vars is None else _binding(dotted_vars),
         "independent_combined_sha256": None if reconstructed is None else hashlib.sha256(reconstructed).hexdigest(),
         "pdf_recomposition": {
-            "algorithm": "Source-pdf-section-break-combine-and-preprocess-v1",
+            "algorithm": (
+                "Source-pdf-paper-frontmatter-combine-and-preprocess-v1"
+                if declared_frontmatter(settings)
+                else "Source-pdf-section-break-combine-and-preprocess-v1"
+            ),
             "sha256": None if pdf_body is None else hashlib.sha256(pdf_body).hexdigest(),
             "bytes": None if pdf_body is None else len(pdf_body),
             "section_breaks": _rendering_options(settings)["section_breaks"],

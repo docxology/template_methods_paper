@@ -8,199 +8,85 @@ aggregate environment digest. General pipeline/cache identities are unchanged.
 from __future__ import annotations
 
 import hashlib
+import argparse
 import json
 import os
 import platform
+import stat
 import subprocess
 import sys
 import tempfile
-import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from infrastructure.core.pipeline.fingerprints import canonical_digest, source_fingerprint_components
+from infrastructure.project.public_acceptance_auxiliary_supervision import complete_auxiliary_observation
+from infrastructure.core.files.secure_write import read_bytes_confined
+
+from infrastructure.core.pipeline.fingerprints import canonical_digest
 from infrastructure.project.public_acceptance_evidence import evidence_directory, write_json
 from infrastructure.project.installed_acceptance_artifacts import write_binary
 from infrastructure.reporting.release_readiness_snapshot import SnapshotReader
 
-SCHEMA = "template-auxiliary-pipeline-portable-v1"
+from infrastructure.project.public_acceptance_auxiliary_pipeline_failure import (
+    AuxiliaryPipelineFailure as AuxiliaryPipelineFailure,
+    _retain_pipeline_child_facts as _retain_pipeline_child_facts,
+    retain_pipeline_failure_logs,
+)
+from infrastructure.project.public_acceptance_auxiliary_pipeline_environment import (
+    _LABELS as _LABELS,
+    _clean_environment as _clean_environment,
+    _components as _components,
+    _read_logical_plan as _read_logical_plan,
+    _source_records as _source_records,
+    environment_observation as environment_observation,
+    copy_public_pipeline_source,
+)
+
+
+SCHEMA = "template-auxiliary-pipeline-portable-v2"
 _REQUIRED = frozenset({"setup", "project_tests", "analysis", "render_pdf", "validate", "copy"})
-_LABELS = (
-    "PATH",
-    "UV_PYTHON",
-    "UV_OFFLINE",
-    "COVERAGE_FILE",
-    "HYPOTHESIS_STORAGE_DIRECTORY",
-    "PYTHONPYCACHEPREFIX",
-    "MPLCONFIGDIR",
-    "TEMPLATE_SKIP_LINK_SYNC",
-    "SOURCE_DATE_EPOCH",
-    "TEMPLATE_ROOT_PYTHON",
-    "PYTEST_ADDOPTS",
-)
 
 
-_SAFE_ENV = frozenset(
-    {
-        "HOME",
-        "PATH",
-        "TMPDIR",
-        "TMP",
-        "TEMP",
-        "LANG",
-        "TZ",
-        "SOURCE_DATE_EPOCH",
-        "UV_CACHE_DIR",
-        "UV_PYTHON",
-        "UV_OFFLINE",
-        "UV_NO_SYNC",
-        "UV_NO_MANAGED_PYTHON",
-        "UV_PYTHON_DOWNLOADS",
-        "PANDOC_PATH",
-        "LATEX_COMPILER",
-        "FORMAL_JAVA_BIN",
-        "JAVA_HOME",
-        "ELAN_HOME",
-        "ELAN_TOOLCHAIN",
-        "MPLBACKEND",
-        "MPLCONFIGDIR",
-        "PYTHONUNBUFFERED",
-        "PYTHONIOENCODING",
-        "PYTHONHASHSEED",
-        "PYTHONPYCACHEPREFIX",
-        "COVERAGE_FILE",
-        "HYPOTHESIS_STORAGE_DIRECTORY",
-        "OMP_NUM_THREADS",
-        "OPENBLAS_NUM_THREADS",
-        "MKL_NUM_THREADS",
-        "CI",
-        "GITHUB_ACTIONS",
-        "GITHUB_SHA",
-        "GITHUB_REPOSITORY",
-        "GITHUB_RUN_ID",
-        "GITHUB_RUN_ATTEMPT",
-        "TEXMFHOME",
-        "TEXMFVAR",
-        "TEXMFCACHE",
-    }
-)
+def _child_relative(root: Path, directory: Path) -> Path:
+    return evidence_directory(root, directory).relative_to(root) / "pipeline-child"
 
 
-def _clean_environment() -> dict[str, str]:
-    from infrastructure.core.secrets import is_secret_env_name
+def _retain_pipeline_streams(root: Path, directory: Path, copied: Path, process: dict[str, Any]) -> dict[str, Any]:
+    from infrastructure.project.public_acceptance_auxiliary_supervision import MAX_STREAM_BYTES
 
-    def admitted(name: str) -> bool:
-        return (
-            (name in _SAFE_ENV or name.startswith(("ANALYSIS_", "TEMPLATE_", "LC_")))
-            and not is_secret_env_name(name)
-            and "AUTH" not in name.upper()
-            and "ACCESS_KEY" not in name.upper()
-            and not name.startswith("TEMPLATE_PROJECT_LOCK_")
-        )
-
-    return {name: os.environ[name] for name in os.environ if admitted(name)}
-
-
-def _read_logical_plan(root: Path, scope: str, budget: float, epoch: str) -> dict[str, Any]:
-    """Compile only current reader source in a fresh credential-free reader child."""
-    from infrastructure.core.execution_policy import apply_execution_policy
-
-    with tempfile.TemporaryDirectory(prefix="pipeline-logical-reader-") as temporary:
-        directory = Path(temporary)
-        result_file = directory / "plan.json"
-        sites = [path for path in sys.path if Path(path).name in {"site-packages", "dist-packages"}]
-        bootstrap = (
-            "import sys,json,pathlib; sys.path[:0]=json.loads(sys.argv[1]); "
-            "from infrastructure.core.pipeline.plan import compile_execution_plan; "
-            "from infrastructure.core.pipeline.types import PipelineConfig; "
-            "from infrastructure.project.public_acceptance_auxiliary_pipeline import _components,_source_records; "
-            "root=pathlib.Path(sys.argv[2]); scope=sys.argv[3]; "
-            "config=PipelineConfig(scope,root,mode='core',clean=False,skip_infra=True); "
-            "config.run_timeout_seconds=json.loads(sys.argv[4]); plan=compile_execution_plan(config); "
-            "pathlib.Path(sys.argv[5]).write_text(json.dumps({'plan':plan.to_dict(),"
-            "'components':_components(root,scope),'source_records':_source_records(root,scope)}))"
-        )
-        environment = _clean_environment()
-        environment.update(SOURCE_DATE_EPOCH=epoch, UV_OFFLINE="1", UV_PYTHON=sys.executable)
-        environment = apply_execution_policy(environment, root, mode="core")
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-X",
-                f"pycache_prefix={directory / 'bytecode'}",
-                "-c",
-                bootstrap,
-                json.dumps([str(root), *sites]),
-                str(root),
-                scope,
-                json.dumps(budget),
-                str(result_file),
-            ],
-            cwd=root,
-            env=environment,
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-        if result.returncode != 0 or not result_file.is_file() or result_file.stat().st_size > 16 * 1024 * 1024:
-            raise ValueError(
-                "independent logical pipeline reader failed: " + result.stderr.decode(errors="replace")[-1000:]
-            )
-        return dict(json.loads(result_file.read_text()))
+    child = _child_relative(root, directory)
+    if set(process["streams"]) != {"stdout", "stderr"}:
+        raise ValueError("portable pipeline omitted an original stream")
+    retained = {}
+    for name, binding in process["streams"].items():
+        relative = (child / "execution" / f"{name}.txt").as_posix()
+        if set(binding) != {"path", "sha256"} or binding["path"] != relative:
+            raise ValueError("pipeline original stream was not born in the Source-owned cell coordinate")
+        body = read_bytes_confined(copied, copied / relative, max_bytes=MAX_STREAM_BYTES)
+        if hashlib.sha256(body).hexdigest() != binding["sha256"]:
+            raise ValueError("pipeline original stream changed before portable export")
+        retained[name] = write_binary(root, root / relative, body)
+    return retained
 
 
-def _components(root: Path, scope: str) -> dict[str, object]:
-    from infrastructure.core.pipeline.definition import PipelinePurpose, resolve_pipeline_source
-
-    project = root / "projects" / scope
-    declaration = resolve_pipeline_source(root, project, purpose=PipelinePurpose.EXECUTION).path
-    return source_fingerprint_components(root, project, definition_path=declaration)
-
-
-def _source_records(root: Path, scope: str) -> list[Any]:
-    from infrastructure.core.pipeline.definition import PipelinePurpose, resolve_pipeline_source
-    from infrastructure.core.pipeline.fingerprints import tree_records
-
-    project = root / "projects" / scope
-    declaration = resolve_pipeline_source(root, project, purpose=PipelinePurpose.EXECUTION).path
-    paths = {
-        root / "infrastructure",
-        root / "scripts",
-        project,
-        declaration,
-        *(root / name for name in ("pyproject.toml", "uv.lock", ".python-version", "pipeline.yaml")),
-    }
-    return [
-        (
-            path.relative_to(root).as_posix(),
-            tree_records(path, source=True, excluded_roots=frozenset({(project / "output").absolute()})),
-        )
-        for path in sorted(paths)
-    ]
-
-
-def environment_observation(root: Path, scope: str) -> dict[str, Any]:
-    from infrastructure.core.files.project_lock import _env_var, _lock_key
-    from infrastructure.core.pipeline.execution_environment import VOLATILE_CONTROL_KEYS, environment_digest
-    from infrastructure.core.pipeline.stages import build_stage_subprocess_env
-    from infrastructure.core.secrets import is_secret_env_name
-
-    project = root / "projects" / scope
-    environment = build_stage_subprocess_env(root, project, mode="core")
-    if any(is_secret_env_name(key) or key in {"SSH_AUTH_SOCK", "GPG_AGENT_INFO"} for key in environment):
-        raise ValueError("pipeline child environment contains protected credential names")
-    excluded = VOLATILE_CONTROL_KEYS | {_env_var(_lock_key(project))}
-    hashes = {
-        key: hashlib.sha256(value.encode()).hexdigest() for key, value in environment.items() if key not in excluded
-    }
-    return {
-        "aggregate_digest": environment_digest(environment, project_dir=project),
-        "key_hashes": hashes,
-        "key_hashes_digest": canonical_digest(hashes),
-        "labels": {key: environment[key] for key in _LABELS if key in environment},
-    }
+def _validate_pipeline_streams(
+    custody: dict[str, Any], process: dict[str, Any], reader: SnapshotReader, child: Path
+) -> None:
+    if set(custody["retained_streams"]) != {"stdout", "stderr"} or set(process["streams"]) != {"stdout", "stderr"}:
+        raise ValueError("portable pipeline omitted an original stream")
+    for name, binding in custody["retained_streams"].items():
+        expected = (child / "execution" / f"{name}.txt").as_posix()
+        original = process["streams"][name]
+        if (
+            set(binding) != {"path", "sha256"}
+            or set(original) != {"path", "sha256"}
+            or binding["path"] != expected
+            or original["path"] != expected
+            or binding["sha256"] != original["sha256"]
+            or reader.read(expected).sha256 != original["sha256"]
+        ):
+            raise ValueError("portable pipeline original stream coordinate or bytes changed")
 
 
 def child(spec_path: str) -> int:
@@ -220,8 +106,11 @@ def child(spec_path: str) -> int:
     config = PipelineConfig(scope, root, mode="core", clean=False, skip_infra=True)
     config.run_timeout_seconds = spec["budget"]
     executor = PipelineExecutor(config)
-    results = executor.execute_pipeline()
+    results = executor.execute_pipeline(deadline_monotonic=spec.get("operation_deadline"))
     execution = execution_record_payload(executor, results)
+    from infrastructure.project.public_acceptance_pipeline_measurement import capture_project_measurement
+
+    measurement = capture_project_measurement(executor, execution)
     after = _components(root, scope)
     env_after = environment_observation(root, scope)
     result = {
@@ -243,31 +132,93 @@ def child(spec_path: str) -> int:
         "environment_before": env_before,
         "environment_after": env_after,
         "execution": execution,
+        "project_test_measurement": measurement,
         "original_exit_code": executor.run_result(results).exit_code,
     }
     Path(spec["result_path"]).write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     return int(result["original_exit_code"])
 
 
-def run_pipeline(root: Path, scope: str, directory: Path, budget: int) -> dict[str, Any]:
+def main() -> int:
+    """Fixed audited module entrypoints for actual execution or logical DATA."""
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--child-spec")
+    mode.add_argument("--logical-root", type=Path)
+    parser.add_argument("--scope")
+    parser.add_argument("--budget")
+    parser.add_argument("--result", type=Path)
+    args = parser.parse_args()
+    if args.child_spec is not None:
+        return child(args.child_spec)
+    from infrastructure.core.pipeline.plan import compile_execution_plan
+    from infrastructure.core.pipeline.types import PipelineConfig
+    from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
+
+    root = args.logical_root
+    if (
+        root != Path.cwd()
+        or Path(__file__).resolve().parents[1] != root / "infrastructure"
+        or args.scope not in PUBLIC_PROJECT_NAMES
+        or args.result is None
+        or args.budget is None
+    ):
+        raise ValueError("logical pipeline reader needs the exact Source root and declared scope")
+    config = PipelineConfig(args.scope, root, mode="core", clean=False, skip_infra=True)
+    config.run_timeout_seconds = json.loads(args.budget)
+    plan = compile_execution_plan(config)
+    args.result.write_text(
+        json.dumps(
+            {
+                "plan": plan.to_dict(),
+                "components": _components(root, args.scope),
+                "source_records": _source_records(root, args.scope),
+            }
+        )
+    )
+    return 0
+
+
+def run_pipeline(
+    root: Path, scope: str, directory: Path, budget: int, *, operation_deadline: float | None = None
+) -> dict[str, Any]:
     from infrastructure.core.execution_policy import apply_execution_policy
     from infrastructure.core.pipeline.fingerprints import tree_records
     from infrastructure.project.public_acceptance_auxiliary import supervise
-    from infrastructure.reporting.readiness_receipts import public_source_paths
 
+    from infrastructure.core.pipeline.execution_session import compose_run_deadline
+
+    deadline = compose_run_deadline(budget, operation_deadline)
     directory = evidence_directory(root, directory)
-    reader = SnapshotReader(root)
+    reader = SnapshotReader(root, operation_deadline=deadline)
     with tempfile.TemporaryDirectory(prefix="pipeline-source-") as temporary:
         copied = Path(temporary).resolve() / "source"
         copied.mkdir()
-        files = []
-        for path in public_source_paths(root):
-            relative = path.relative_to(root).as_posix()
-            snapshot = reader.read(relative)
-            destination = copied / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(snapshot.content)
-            files.append({"path": relative, "sha256": snapshot.sha256})
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "role": "diagnostic-only-pipeline-progress",
+                    "scope": scope,
+                    "phase": "copy-public-source",
+                    "original_deadline_monotonic": deadline,
+                }
+            )
+            + "\n"
+        )
+        sys.stdout.flush()
+        files = copy_public_pipeline_source(root, copied, reader)
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "role": "diagnostic-only-pipeline-progress",
+                    "scope": scope,
+                    "phase": "prepare-original-child",
+                    "public_source_files": len(files),
+                }
+            )
+            + "\n"
+        )
+        sys.stdout.flush()
         # File-only exports omit authored empty directories that enter the unchanged compiler's identity.
         for source_root, rows in _source_records(root, scope):
             for relative, kind, _ in rows:
@@ -297,13 +248,24 @@ def run_pipeline(root: Path, scope: str, directory: Path, budget: int) -> dict[s
                     "source_binding": {"path": relative, "sha256": snapshot.sha256},
                 }
             )
-        inner = copied / "output/readiness/pipeline-child"
+        # Born in the same Source-owned cell coordinate as the retained bytes.
+        child_relative = _child_relative(root, directory)
+        inner = copied / child_relative
         inner.mkdir(parents=True)
-        spec = {"root": str(copied), "scope": scope, "budget": budget, "result_path": str(inner / "facts.json")}
+        spec = {
+            "root": str(copied),
+            "scope": scope,
+            "budget": budget,
+            "operation_deadline": deadline,
+            "result_path": str(inner / "facts.json"),
+        }
         spec_path = inner / "spec.json"
         spec_path.write_text(json.dumps(spec, sort_keys=True))
         # Read only source-owned public controls; protected values are never inspected.
         environment = _clean_environment()
+        from infrastructure.project.public_acceptance_auxiliary_reference import nominate_pipeline_reference
+
+        reference = nominate_pipeline_reference(root, scope, environment, deadline)
         for key in (
             "PYTHONPATH",
             "PYTHONHOME",
@@ -336,37 +298,58 @@ def run_pipeline(root: Path, scope: str, directory: Path, budget: int) -> dict[s
         environment["PATH"] = str(Path(sys.executable).parent) + os.pathsep + environment.get("PATH", "")
         environment = apply_execution_policy(environment, root, mode="core")
         environment = apply_execution_policy(environment, copied, mode="core")
-        bootstrap = (
-            "import sys; sys.path.insert(0,sys.argv[1]); "
-            "from infrastructure.project.public_acceptance_auxiliary_pipeline import child; "
-            "raise SystemExit(child(sys.argv[2]))"
+        from infrastructure.project.public_acceptance_auxiliary_bootstrap import (
+            PIPELINE,
+            PAYLOAD,
+            prepare_audited_auxiliary_command,
         )
-        command = [
-            sys.executable,
-            "-I",
-            "-X",
-            f"pycache_prefix={inner / 'execution/bytecode'}",
-            "-c",
-            bootstrap,
-            str(copied),
-            str(spec_path),
-        ]
-        process = supervise(command, copied, inner / "execution", time.monotonic() + budget, environment=environment)
-        retained_streams = {
-            name: write_binary(
-                root, directory / "pipeline-child" / f"{name}.txt", (copied / binding["path"]).read_bytes()
+
+        command, payload = prepare_audited_auxiliary_command(
+            Path(sys.executable), copied, PIPELINE, ("--child-spec", str(spec_path)), inner / "execution"
+        )
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "role": "diagnostic-only-pipeline-progress",
+                    "scope": scope,
+                    "phase": "launch-original-child",
+                    "original_deadline_monotonic": deadline,
+                }
             )
-            for name, binding in process["streams"].items()
-        }
+            + "\n"
+        )
+        sys.stdout.flush()
+        process = supervise(
+            command,
+            copied,
+            inner / "execution",
+            deadline,
+            environment=environment,
+            bootstrap_payload=payload,
+            stream_diagnostics=True,
+        )
+        retained_streams = _retain_pipeline_streams(root, directory, copied, process)
         process_binding = write_json(root, directory / "pipeline-child-process.json", process)
         spec_binding = write_binary(root, directory / "pipeline-child-spec.json", spec_path.read_bytes())
-        if not (inner / "facts.json").is_file():
-            raise ValueError(
-                "actual core pipeline child omitted original facts: "
-                + (copied / process["streams"]["stderr"]["path"]).read_text()[-2000:]
+        bootstrap_binding = write_binary(
+            root, directory / "pipeline-child-bootstrap.payload", (inner / "execution" / PAYLOAD).read_bytes()
+        )
+        try:
+            facts, facts_binding = _retain_pipeline_child_facts(
+                root,
+                directory,
+                inner,
+                process,
+                {
+                    "process_artifact": process_binding,
+                    "spec_artifact": spec_binding,
+                    "streams": retained_streams,
+                    "bootstrap_artifact": bootstrap_binding,
+                },
             )
-        facts = json.loads((inner / "facts.json").read_text())
-        facts_binding = write_binary(root, directory / "pipeline-child-facts.json", (inner / "facts.json").read_bytes())
+        except AuxiliaryPipelineFailure as error:
+            error.observation["retained_failure_logs"] = retain_pipeline_failure_logs(root, directory, copied, output)
+            raise
         artifacts: list[dict[str, Any]] = []
         size = 0
         for relative, kind, digest in tree_records(output):
@@ -383,6 +366,9 @@ def run_pipeline(root: Path, scope: str, directory: Path, budget: int) -> dict[s
                     "binding": write_binary(root, directory / "pipeline-outputs" / relative, content),
                 }
             )
+        from infrastructure.project.public_acceptance_pipeline_measurement import retain_project_measurement
+
+        measurement_artifacts = retain_project_measurement(root, directory, copied, scope, facts, artifacts, size)
         details = {
             "pipeline_schema": SCHEMA,
             "mode": "core",
@@ -402,18 +388,63 @@ def run_pipeline(root: Path, scope: str, directory: Path, budget: int) -> dict[s
                     "process_artifact": process_binding,
                     "spec_artifact": spec_binding,
                     "facts_artifact": facts_binding,
+                    "bootstrap_artifact": bootstrap_binding,
                     "retained_streams": retained_streams,
                     "output_before": baseline,
                     "output_after": artifacts,
+                    "project_test_measurement": measurement_artifacts,
                 },
             ),
         }
-        validate_portable_pipeline(scope, details, SnapshotReader(root))
+        logical_observations: list[dict[str, Any]] = []
+        try:
+            validate_portable_pipeline(
+                scope,
+                details,
+                SnapshotReader(root, operation_deadline=deadline),
+                logical_observations=logical_observations,
+            )
+            if reference is not None:
+                reference.verify_unchanged(deadline=deadline)
+        except (OSError, ValueError, TypeError, KeyError, TimeoutError) as error:
+            diagnostic_bindings: dict[str, Any] = {
+                "process_artifact": process_binding,
+                "facts_artifact": facts_binding,
+                "portable_pipeline_artifact": details["portable_pipeline_artifact"],
+            }
+            if logical_observations:
+                diagnostic_bindings["logical_plan_artifact"] = write_json(
+                    root, directory / "pipeline-logical-plan.json", logical_observations[-1]
+                )
+            raise AuxiliaryPipelineFailure(process, facts, diagnostic_bindings, validation_error=str(error)) from error
         return details
 
 
-def validate_portable_pipeline(scope: str, details: dict[str, Any], reader: SnapshotReader) -> None:
+def _require_complete_stage_outcomes(expected: tuple[str, ...], rows: list[dict[str, Any]]) -> None:
+    """Require original success for every source-plan stage exactly once in order."""
     from infrastructure.core.pipeline.outcomes import RunResult, StageOutcome, StageStatus
+
+    outcomes = []
+    for row in rows:
+        values = dict(row)
+        values["status"] = StageStatus(values["status"])
+        values["attempt_exit_codes"] = tuple(values["attempt_exit_codes"])
+        outcome = StageOutcome(**values)
+        if outcome.status is not StageStatus.SUCCEEDED:
+            raise ValueError("portable pipeline requires every original stage freshly succeeded")
+        outcomes.append(outcome)
+    result = RunResult(expected, tuple(outcomes))
+    if not result.complete or result.exit_code != 0:
+        raise ValueError("portable pipeline omitted/reordered/duplicated fresh stage outcomes")
+
+
+def validate_portable_pipeline(
+    scope: str,
+    details: dict[str, Any],
+    reader: SnapshotReader,
+    *,
+    logical_observations: list[dict[str, Any]] | None = None,
+) -> None:
     from infrastructure.core.pipeline.plan import ExecutionPlan
     from infrastructure.reporting.readiness_receipts import public_source_paths
 
@@ -426,6 +457,8 @@ def validate_portable_pipeline(scope: str, details: dict[str, Any], reader: Snap
     if details.get("pipeline_schema") != SCHEMA or not isinstance(details.get("portable_pipeline_artifact"), dict):
         raise ValueError("versioned portable pipeline requires its original artifact binding")
     custody = artifact(details["portable_pipeline_artifact"]).json_object()
+    portable_directory = reader.public_path(details["portable_pipeline_artifact"]["path"]).parent
+    child_relative = _child_relative(reader.root, portable_directory)
     if (
         custody.get("schema_version") != SCHEMA
         or custody.get("scope") != scope
@@ -437,14 +470,18 @@ def validate_portable_pipeline(scope: str, details: dict[str, Any], reader: Snap
     if len(bound_files) != len(expected_files) or {row["path"] for row in bound_files} != expected_files:
         raise ValueError("portable pipeline omitted or duplicated current public source")
     for binding in bound_files:
-        artifact(binding)
+        snapshot = artifact(binding)
+        if type(binding.get("executable")) is not bool or binding["executable"] != bool(
+            snapshot.path.stat(follow_symlinks=False).st_mode & stat.S_IXUSR
+        ):
+            raise ValueError("portable pipeline changed a public source executable role")
     process = artifact(custody["process_artifact"]).json_object()
     spec = artifact(custody["spec_artifact"]).json_object()
     facts = artifact(custody["facts_artifact"]).json_object()
     producer = facts["producer_root"]
     executable_hash = process.get("executable_sha256")
     if (
-        process.get("schema_version") != "template-auxiliary-process-v2"
+        not complete_auxiliary_observation(process)
         or process.get("producer_root") != producer
         or process.get("cwd") != producer
         or process.get("exit_code") != 0
@@ -459,7 +496,8 @@ def validate_portable_pipeline(scope: str, details: dict[str, Any], reader: Snap
             "root": producer,
             "scope": scope,
             "budget": details["plan"]["run_timeout_seconds"],
-            "result_path": str(Path(producer) / "output/readiness/pipeline-child/facts.json"),
+            "operation_deadline": process["original_deadline_monotonic"],
+            "result_path": str(Path(producer) / child_relative / "facts.json"),
         }
         or facts.get("schema_version") != SCHEMA
         or facts.get("scope") != scope
@@ -468,25 +506,20 @@ def validate_portable_pipeline(scope: str, details: dict[str, Any], reader: Snap
         or facts["runtime"]["executable"] != process["selected_interpreter"]
     ):
         raise ValueError("portable pipeline original child/process/spec/exit custody differs")
-    bootstrap = (
-        "import sys; sys.path.insert(0,sys.argv[1]); "
-        "from infrastructure.project.public_acceptance_auxiliary_pipeline import child; "
-        "raise SystemExit(child(sys.argv[2]))"
+    from infrastructure.project.public_acceptance_auxiliary_bootstrap import (
+        PIPELINE,
+        validate_audited_auxiliary_command,
     )
-    if process["command"] != [
-        process["selected_interpreter"],
-        "-I",
-        "-X",
-        f"pycache_prefix={Path(producer) / 'output/readiness/pipeline-child/execution/bytecode'}",
-        "-c",
-        bootstrap,
-        producer,
-        str(Path(producer) / "output/readiness/pipeline-child/spec.json"),
-    ]:
-        raise ValueError("portable pipeline original command differs from the source-owned child")
-    for name, binding in custody["retained_streams"].items():
-        if artifact(binding).sha256 != process["streams"][name]["sha256"]:
-            raise ValueError("portable pipeline original streams changed")
+
+    validate_audited_auxiliary_command(
+        reader,
+        process,
+        module=PIPELINE,
+        arguments=("--child-spec", str(Path(producer) / child_relative / "spec.json")),
+        execution_relative=(child_relative / "execution").as_posix(),
+        retained_payload=custody["bootstrap_artifact"],
+    )
+    _validate_pipeline_streams(custody, process, reader, child_relative)
     before, after = facts["source_before"], facts["source_after"]
     env_before, env_after = facts["environment_before"], facts["environment_after"]
     if (
@@ -545,8 +578,16 @@ def validate_portable_pipeline(scope: str, details: dict[str, Any], reader: Snap
             raise ValueError("portable pipeline baseline is outside current public output scope")
         artifact(binding)
     logical = _read_logical_plan(
-        reader.root, scope, original.run_timeout_seconds, env_before["labels"]["SOURCE_DATE_EPOCH"]
+        reader.root,
+        scope,
+        original.run_timeout_seconds,
+        env_before["labels"]["SOURCE_DATE_EPOCH"],
+        deadline=reader.operation_deadline,
     )
+    if logical_observations is not None:
+        # Diagnostic DATA only: preserve the actual independently compiled plan
+        # before comparing identities. It can never authorize a failed gate.
+        logical_observations.append(logical)
     current = ExecutionPlan.from_dict(logical["plan"])
     current_components = logical["components"]
     if current_components["source"] != before["source"] or logical["source_records"] != facts["source_records_before"]:
@@ -556,18 +597,7 @@ def validate_portable_pipeline(scope: str, details: dict[str, Any], reader: Snap
     )
     if reconstructed.digest != original.digest or details["expected_stage_keys"] != list(original.expected_stage_keys):
         raise ValueError("portable pipeline differs from independently compiled complete logical source plan")
-    outcomes = []
-    for row in details["outcomes"]:
-        values = dict(row)
-        values["status"] = StageStatus(values["status"])
-        values["attempt_exit_codes"] = tuple(values["attempt_exit_codes"])
-        outcome = StageOutcome(**values)
-        if outcome.status is not StageStatus.SUCCEEDED:
-            raise ValueError("portable pipeline requires every original stage freshly succeeded")
-        outcomes.append(outcome)
-    result = RunResult(original.expected_stage_keys, tuple(outcomes))
-    if not result.complete or result.exit_code != 0:
-        raise ValueError("portable pipeline omitted/reordered/duplicated fresh stage outcomes")
+    _require_complete_stage_outcomes(original.expected_stage_keys, details["outcomes"])
     files = custody["output_after"]
     original_files = {
         relative.removeprefix("./"): digest for relative, kind, digest in facts["output_records"] if kind == "file"
@@ -583,3 +613,10 @@ def validate_portable_pipeline(scope: str, details: dict[str, Any], reader: Snap
     execution_file = next((row for row in files if row["relative"] == ".pipeline/execution.json"), None)
     if execution_file is None or artifact(execution_file["binding"]).json_object() != execution:
         raise ValueError("portable pipeline omitted its original complete execution record")
+    from infrastructure.project.public_acceptance_pipeline_measurement import validate_retained_project_measurement
+
+    validate_retained_project_measurement(scope, custody, facts, process, reader, portable_directory)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

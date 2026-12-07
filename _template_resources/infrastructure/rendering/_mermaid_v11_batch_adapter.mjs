@@ -21,8 +21,8 @@ function keys(value, expected) {
   return value !== null && !Array.isArray(value) && typeof value === "object" &&
     JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...expected].sort());
 }
-if (process.argv.length !== 3 || !/^20\.[0-9]+\.[0-9]+$/.test(process.versions.node)) {
-  throw new Error("ordered Source11 adapter requires actual Node20 and one literal request");
+if (process.argv.length !== 3 || !/^24\.[0-9]+\.[0-9]+$/.test(process.versions.node)) {
+  throw new Error("ordered Source11 adapter requires actual Node24 and one literal request");
 }
 const request = JSON.parse(literalFile(process.argv[2], 1024 * 1024));
 if (!keys(request, ["schema_version", "package_root", "dependency_root", "puppeteer_config", "render_profile", "occurrences", "result_output", "font_profile", "font_profile_sha256"]) ||
@@ -106,7 +106,15 @@ function libraryIdentity(info) {
     name => [name, String(info[name])],
   ));
 }
+function isLinuxKernelVirtualProvider(filename) {
+  return process.platform === "linux" && filename === "linux-vdso.so.1";
+}
 function observeLiveLibraryBody(filename) {
+  // The actual Node API names the kernel mapping; it supplies no file body.
+  if (isLinuxKernelVirtualProvider(filename)) {
+    return { path: filename, status: "unsupported-kernel-virtual-provider",
+      reason: "linux-kernel-vdso-has-no-regular-file-body; separate-kernel-closure-required" };
+  }
   let descriptor;
   try {
     descriptor = fs.openSync(filename, "r");
@@ -148,7 +156,8 @@ function retainLiveLoadedReport(phase) {
       report.header.nodejsVersion !== process.version ||
       !Array.isArray(report.sharedObjects) || report.sharedObjects.length > 4096 ||
       report.sharedObjects.some(name => typeof name !== "string" ||
-        !path.isAbsolute(name) || name.length > 4096 || name.includes("\0"))) {
+        (!path.isAbsolute(name) && !isLinuxKernelVirtualProvider(name)) ||
+        name.length > 4096 || name.includes("\0"))) {
     throw new Error("Actual Node diagnostic API lacks its finite original loaded-library observation");
   }
   const loadedLibraryBodies = report.sharedObjects.map(observeLiveLibraryBody);

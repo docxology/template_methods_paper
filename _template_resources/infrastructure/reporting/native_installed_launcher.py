@@ -1,4 +1,4 @@
-"""Prepare a fresh Source4.0.1 wheel and supervise its cold native role.
+"""Prepare a fresh Source-declared wheel and supervise its cold native role.
 
 This outer build/transport harness nominates inputs and retains genuine process
 results. Original/native authority is constructed only inside the separately
@@ -26,11 +26,71 @@ from infrastructure.reporting.native_installed_preparation import (
     NativePreparationFailure,
     prepare_native_installed_runtime,
 )
+from infrastructure.reporting.native_preflight_budget import (
+    PREFLIGHT_MAX_OPERATION_SECONDS,
+    preflight_inner_timeout_seconds,
+)
 from infrastructure.reporting.native_prepared_pdfium import prepare_pdfium_nomination
-from infrastructure.reporting.native_source_provider_bootstrap import NATIVE_CONTROLLER_MODULE, NATIVE_READER_MODULE
+from infrastructure.reporting.native_source_provider_bootstrap import (
+    NATIVE_CONTROLLER_MODULE,
+    NATIVE_READER_MODULE,
+    NATIVE_PREFLIGHT_MODULE,
+)
 from infrastructure.reporting.native_tool_process import run_native_tool_process
+from infrastructure.project.public_package_dependencies import local_dependency_closure
+from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES, public_cell_scope
+from infrastructure.reporting.native_cell_selection import native_cell_directories
 from infrastructure.reporting.native_preparation_resources import PREPARATION_PEAK_BYTES, require_native_capacity
 from infrastructure.reporting.native_readiness_input_copy import copy_original_common_readiness, copy_source_mirror_data
+
+
+native_cell_scope = public_cell_scope
+
+
+def native_preparation_scopes(mode: str, source: Path, cell: str | None = None) -> tuple[str, ...]:
+    """Keep complete native roles distinct from the explicitly narrow diagnostic.
+
+    A sharded original cell prepares its own declared scope plus that scope's
+    non-root local dependency closure. The cell's declared *selection* is
+    unchanged -- it still executes exactly one exemplar -- but preparation must
+    build a wheel for every scope the provider install will look up.
+
+    Hosted run 41940842593, cell `template_advanced_literature_review` (job
+    126961680263): preparation built wheels only for `("root", cell)` while
+    `native_provider_scopes` demanded the transitive closure, which includes
+    `templates/template_literature_meta_analysis` through that exemplar's
+    `path = "../template_literature_meta_analysis"` source. The lookup raised
+    `KeyError: 'templates/template_literature_meta_analysis'` at
+    `native_installed_preparation.py:420` after 8m51s, before the bounded work
+    began. `--matrix-cell` sharded the scope but not the closure.
+
+    The reader and handoff roles stay whole because they bind every cell's
+    original transport, and the diagnostic preflight keeps its own narrow scope.
+    """
+    if mode == "preflight":
+        from infrastructure.reporting.native_installed_preflight import preflight_provider_scopes
+
+        return preflight_provider_scopes(source)
+    if mode not in {"original", "reader", "handoff"}:
+        raise ValueError("unknown native installed preparation mode")
+    if cell is not None:
+        if mode == "original":
+            selection = native_cell_scope(cell)
+            # `root` is prepared unconditionally by the preparation loop, so it
+            # is not a member of this closure. Local closure order is
+            # dependency-first, which keeps the prepared tuple deterministic.
+            providers = tuple(
+                provider for provider in local_dependency_closure(source, selection) if provider != "root"
+            )
+            return tuple(dict.fromkeys((selection, *providers)))
+        if mode == "reader":
+            # The reader keeps roster-wide preparation: its provider admission
+            # still demands every public nomination, and only its Current-side
+            # execution is sharded to the cell.
+            native_cell_scope(cell)
+            return PUBLIC_PROJECT_NAMES
+        raise ValueError("native matrix cell scoping applies only to the original and reader roles")
+    return PUBLIC_PROJECT_NAMES
 
 
 def _signed_failure(result: dict[str, object]) -> int:
@@ -44,10 +104,62 @@ def _signed_failure(result: dict[str, object]) -> int:
     return 75
 
 
+def _add_source_selection_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--mode", required=True, choices=("original", "reader", "handoff", "preflight"))
+    parser.add_argument("--source-root", required=True, type=Path)
+
+
+def _add_cell_selection_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--matrix-cell", help="run one declared public exemplar as a sharded matrix cell")
+    parser.add_argument("--native-cell-union", action="store_true", help="read every genuine native matrix cell")
+
+
+def _selected_cell_scope(parser: argparse.ArgumentParser, args: argparse.Namespace) -> str | None:
+    if args.native_cell_union and (args.mode not in {"reader", "handoff"} or args.matrix_cell is not None):
+        parser.error("native cell union is exclusive to the complete reader or handoff")
+    if args.matrix_cell is None:
+        return None
+    if args.mode not in {"original", "reader"}:
+        parser.error("native matrix cell scoping applies only to the original and reader roles")
+    try:
+        return native_cell_scope(args.matrix_cell)
+    except ValueError as error:
+        parser.error(str(error))
+
+
+def _print_preparation_scopes(argv: list[str]) -> int:
+    """Report the project scopes this invocation would prepare; acquire nothing.
+
+    Offline cache warming happens before custody, so it must be able to ask what
+    the preparation loop will install without creating a mirror, a scratch
+    destination or any evidence. Taking the selection from here keeps one
+    predicate: Root alone pins different versions of four packages, so a cell
+    whose own lock diverges cannot install offline from a Root-only warm.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    _add_source_selection_arguments(parser)
+    _add_cell_selection_arguments(parser)
+    parser.add_argument("--print-preparation-scopes", action="store_true", required=True)
+    # Ignore the launch nominations this report does not consume, so the workflow
+    # can pass the same argument vocabulary as the real invocation.
+    args, _unknown = parser.parse_known_args(argv)
+    _selected_cell_scope(parser, args)
+    for scope in native_preparation_scopes(args.mode, args.source_root.resolve(strict=True), cell=args.matrix_cell):
+        sys.stdout.write(scope + "\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", required=True, choices=("original", "reader", "handoff"))
-    parser.add_argument("--source-root", required=True, type=Path)
+    # Warming runs before custody, so the scope report is deliberately a separate
+    # parser: it needs neither a mirror, a scratch destination nor any nomination,
+    # and it must not acquire either. Offline cache warming asks this instead of
+    # re-deriving the preparation selection in shell.
+    if argv is None:
+        argv = sys.argv[1:]
+    if "--print-preparation-scopes" in argv:
+        return _print_preparation_scopes(argv)
+    _add_source_selection_arguments(parser)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--source-identity", required=True)
     parser.add_argument("--current-root", required=True, type=Path)
@@ -55,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--python", required=True, type=Path)
     parser.add_argument("--uv", required=True, type=Path)
     parser.add_argument("--timeout", type=int, default=14400)
+    _add_cell_selection_arguments(parser)
     parser.add_argument("--expected-platform", required=True, choices=("Linux", "Darwin"))
     parser.add_argument("--mermaid-package-root", required=True, type=Path)
     parser.add_argument("--mermaid-dependency-root", required=True, type=Path)
@@ -73,11 +186,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stage-bundle", action="store_true")
     parser.add_argument("--acceptance-artifact-id", type=int)
     parser.add_argument("--acceptance-receipt-sha256")
+    parser.add_argument(
+        "--print-preparation-scopes",
+        action="store_true",
+        help=(
+            "Print the project scopes this invocation would prepare (one per line) "
+            "and exit without launching. Offline cache warming needs the same "
+            "selection the preparation loop uses, so ask here instead of "
+            "re-deriving it in shell."
+        ),
+    )
     args = parser.parse_args(argv)
     started = time.monotonic()
     if not 0 < args.timeout <= 14400:
         parser.error("native installed launch requires the existing whole-operation budget")
+    if args.mode == "preflight" and args.timeout > PREFLIGHT_MAX_OPERATION_SECONDS:
+        parser.error(
+            f"diagnostic preflight requires an explicit timeout at most {PREFLIGHT_MAX_OPERATION_SECONDS} seconds"
+        )
+    cell_scope = _selected_cell_scope(parser, args)
+    if args.print_preparation_scopes:
+        # Argparse can recognize an abbreviated option after full parsing.
+        return _print_preparation_scopes(argv)
     deadline = started + args.timeout
+
+    # The inner owner must return and retain its receipts inside the outer
+    # watcher's clock; an identical nested deadline lets the outer watcher kill
+    # it before worker process/cleanup/guardian evidence is written.
+    inner_timeout = preflight_inner_timeout_seconds(args.timeout) if args.mode == "preflight" else args.timeout
+    launch_retention_reserve = args.timeout - inner_timeout
     source = args.source_root.resolve(strict=True)
     mirror = args.current_root.absolute()
     scratch = args.scratch.absolute()
@@ -120,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
             operation_started=started,
             deadline=deadline,
             env=env,
+            scopes=native_preparation_scopes(args.mode, source, cell=args.matrix_cell),
         )
         env.update(
             TEMPLATE_PUBLIC_REFERENCE_ROOT=str(source),
@@ -145,7 +283,10 @@ def main(argv: list[str] | None = None) -> int:
             body = source_file_bytes(admitted.path)
             if hashlib.sha256(body).hexdigest() != admitted.sha256:
                 raise ValueError("frozen provider wheel changed before current-root DATA retention")
-            target = mirror / "output/readiness" / ("native-provider-wheels-" + args.mode) / scope / admitted.path.name
+            provider_directory = mirror / "output/readiness" / ("native-provider-wheels-" + args.mode)
+            if args.matrix_cell is not None:
+                provider_directory /= args.matrix_cell
+            target = provider_directory / scope / admitted.path.name
             atomic_write_bytes_confined(mirror, target, body, mode=0o600)
             if source_file_bytes(target) != body:
                 raise ValueError("current-root provider DATA differs from the Source-frozen wheel")
@@ -174,9 +315,9 @@ def main(argv: list[str] | None = None) -> int:
             "--operation-started-monotonic",
             str(started),
             "--timeout",
-            str(args.timeout),
+            str(inner_timeout),
         )
-        if args.mode == "original":
+        if args.mode in {"original", "preflight"}:
             arguments = (
                 "--repo-root",
                 str(mirror),
@@ -185,15 +326,20 @@ def main(argv: list[str] | None = None) -> int:
                 "--current-analysis-root",
                 str(scratch / "native-analysis-current"),
                 "--evidence-dir",
-                str(mirror / "output/readiness/native"),
-                "--hosted-transport-dir",
-                str(mirror / "output/readiness/native-transport"),
-                "--hosted-repository",
-                args.repository,
-                "--hosted-run-id",
-                str(args.run_id),
+                str(mirror / "output/readiness/native-preflight")
+                if args.mode == "preflight"
+                else str(mirror / native_cell_directories(args.matrix_cell)[0]),
                 *common,
             )
+            if args.mode == "original":
+                arguments += (
+                    "--hosted-transport-dir",
+                    str(mirror / native_cell_directories(args.matrix_cell)[1]),
+                    "--hosted-repository",
+                    args.repository,
+                    "--hosted-run-id",
+                    str(args.run_id),
+                )
             if args.epubcheck_jar is not None or args.java_executable is not None:
                 if args.epubcheck_jar is None or args.java_executable is None:
                     raise ValueError("actual EPUB tools require both explicit nominations")
@@ -203,7 +349,9 @@ def main(argv: list[str] | None = None) -> int:
                     "--java-executable",
                     str(args.java_executable),
                 )
-            role = NATIVE_CONTROLLER_MODULE
+            if cell_scope is not None:
+                arguments += ("--project", cell_scope)
+            role = NATIVE_PREFLIGHT_MODULE if args.mode == "preflight" else NATIVE_CONTROLLER_MODULE
         else:
             arguments = (
                 "--repo-root",
@@ -230,8 +378,12 @@ def main(argv: list[str] | None = None) -> int:
                     "--java-executable",
                     str(args.java_executable),
                 )
+            if args.native_cell_union:
+                arguments += ("--native-cell-union",)
             if args.stage_bundle:
                 arguments += ("--stage-bundle",)
+            if cell_scope is not None:
+                arguments += ("--matrix-cell", args.matrix_cell)
             role = NATIVE_READER_MODULE
         if args.mode == "handoff":
             if args.acceptance_artifact_id is None or args.acceptance_receipt_sha256 is None:
@@ -256,19 +408,26 @@ def main(argv: list[str] | None = None) -> int:
             "mode": args.mode,
             "original_started_monotonic": started,
             "original_deadline_monotonic": deadline,
+            "operation_timeout_seconds": args.timeout,
+            "inner_operation_timeout_seconds": inner_timeout,
+            "launch_retention_reserve_seconds": launch_retention_reserve,
             "current_root": str(mirror),
             "source_commit": args.source_commit,
             "source_identity": args.source_identity,
+            "matrix_cell": args.matrix_cell,
+            "matrix_cell_scope": cell_scope,
             "actual_original_result": result,
-            "native_transport": str(mirror / "output/readiness/native-transport") if args.mode == "original" else None,
+            "native_transport": str(mirror / native_cell_directories(args.matrix_cell)[1])
+            if args.mode == "original"
+            else None,
         }
         if args.mode in {"original", "reader"}:
             sys.stdout.write(
                 "transport_directory="
                 + str(
-                    mirror
-                    / "output/readiness"
-                    / ("native-transport" if args.mode == "original" else "candidate-transport")
+                    mirror / native_cell_directories(args.matrix_cell)[1]
+                    if args.mode == "original"
+                    else mirror / "output/readiness/candidate-transport"
                 )
                 + "\n"
             )
@@ -292,8 +451,14 @@ def main(argv: list[str] | None = None) -> int:
                     json.dumps(
                         {
                             "mode": args.mode,
+                            "matrix_cell": args.matrix_cell,
+                            "matrix_cell_scope": cell_scope,
                             "actual_original_result": error.result,
+                            "refused_because": f"{type(error).__name__}: {error}",
                             "original_deadline_monotonic": deadline,
+                            "operation_timeout_seconds": args.timeout,
+                            "inner_operation_timeout_seconds": inner_timeout,
+                            "launch_retention_reserve_seconds": launch_retention_reserve,
                         },
                         sort_keys=True,
                     )
@@ -303,7 +468,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         except (OSError, ValueError, TypeError):
             sys.stderr.write("failed launch summary could not be retained; original tool files remain" + "\n")
-        sys.stderr.write("installed native original refused; genuine process/raw evidence retained" + "\n")
+        sys.stderr.write(
+            "installed native original refused; genuine process/raw evidence retained: "
+            + f"{type(error).__name__}: {error}"
+            + "\n"
+        )
         return _signed_failure(error.result)
     except KeyboardInterrupt:
         return 130

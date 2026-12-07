@@ -27,10 +27,11 @@ from infrastructure.reporting.native_hosted_transport_archive import (
     MAX_SHARDS,
     MAX_TOTAL,
     _file_identity,
+    encode_transport_zip,
 )
-from infrastructure.reporting.native_hosted_original_producer import _zip
 from infrastructure.reporting.native_hosted_original_custody import NativeHostedArtifactCustodian
 from infrastructure.reporting.native_source_external_admission import NativeSourceContext
+from infrastructure.reporting.readiness_artifact_graph import artifact_graph_paths as _graph_paths
 from infrastructure.reporting.release_readiness_profile import collect_profile
 from infrastructure.reporting.release_readiness_snapshot import ArtifactSnapshot, SnapshotReader
 
@@ -48,60 +49,6 @@ class RequiredCandidatePackingInputs:
     repository: str
     run_id: int
     deadline: float
-
-
-def _graph_paths(root: Path, receipt: str, reader: SnapshotReader, *, deadline: float) -> dict[str, str]:
-    """Walk exact bindings; source bytes stay in the admitted Source checkout."""
-    pending: list[tuple[str, str | None]] = [(receipt, None)]
-    paths: dict[str, str] = {}
-
-    def walk(value: object, parent: Path) -> None:
-        if isinstance(value, dict):
-            path, digest = value.get("path"), value.get("sha256")
-            if isinstance(path, str) and isinstance(digest, str) and len(digest) == 64:
-                label = Path(path)
-                if label.is_absolute():
-                    if label.is_relative_to(root):
-                        pending.append((label.relative_to(root).as_posix(), digest))
-                elif label.name == path and path.startswith("payload-"):
-                    pending.append(((parent / path).relative_to(root).as_posix(), digest))
-                else:
-                    pending.append((path, digest))
-            if isinstance(value.get("artifact"), str) and isinstance(value.get("artifact_sha256"), str):
-                pending.append((value["artifact"], value["artifact_sha256"]))
-            for item in value.values():
-                walk(item, parent)
-        elif isinstance(value, list):
-            for item in value:
-                walk(item, parent)
-
-    while pending:
-        remaining(deadline)
-        label, expected = pending.pop()
-        reader.public_path(label)
-        prior = paths.get(label)
-        if prior is not None:
-            if expected is not None and prior != expected:
-                raise ValueError("candidate graph has conflicting exact artifact bindings")
-            continue
-        held = reader.read(label)
-        if expected is not None and held.sha256 != expected:
-            raise ValueError("candidate graph bytes differ from the verified binding")
-        if not Path(label).is_relative_to("output/readiness"):
-            continue
-        paths[label] = held.sha256
-        if len(paths) > MAX_MEMBERS:
-            raise ValueError("candidate evidence exceeds its Source-declared bounded member census")
-        if label.endswith(".json"):
-            from infrastructure.project.public_root_census_encoding import ENCODING_SCHEMAS, decode
-
-            payload = held.json_object()
-            if payload.get("schema_version") in ENCODING_SCHEMAS:
-                payload = decode(payload)
-            walk(payload, held.path.parent)
-        if not reader.unchanged():
-            raise ValueError("candidate graph member changed during packing census")
-    return paths
 
 
 def pack_required_candidate(
@@ -222,7 +169,7 @@ def _pack_required_candidate_from_reader(
             return
         if len(shards) >= MAX_SHARDS:
             raise ValueError("candidate exceeds its256 separately bounded shard census")
-        body = _zip(chunks)
+        body = encode_transport_zip(chunks)
         if len(body) > MAX_ARCHIVE:
             raise ValueError("candidate shard exceeds the unchanged64MiB artifact cap")
         filename = f"candidate-shard-{len(shards):04d}.zip"

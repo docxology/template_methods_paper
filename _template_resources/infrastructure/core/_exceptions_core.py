@@ -1,7 +1,7 @@
 """Core exception hierarchy: base class and infrastructure domain exceptions.
 
 Extracted from exceptions.py for single-responsibility. Import via exceptions.py
-for backwards compatibility.
+through the declared public API.
 
 Boundary rule:
   exceptions.py → raiseable exception classes (raise and catch)
@@ -52,8 +52,8 @@ class TemplateError(Exception):
         event_severity = severity if severity is not None else DiagnosticSeverity.ERROR
 
         # Get line numbers/paths from context if available
-        file_path = self.context.get("source") or self.context.get("problematic_file")
-        line_num = self.context.get("error_line")
+        file_path = self.context.get("source") or self.context.get("problematic_file") or self.context.get("file")
+        line_num = self.context.get("error_line") or self.context.get("line")
         suggestion = self.suggestions[0] if self.suggestions else getattr(self, "message", None)
 
         return DiagnosticEvent(

@@ -15,6 +15,8 @@ from infrastructure.rendering._html_attributes import (
     remove_unquoted_whitespace_only_lines,
 )
 from infrastructure.rendering._web_io import write_if_changed
+from infrastructure.core.files.secure_write import read_text_confined
+from infrastructure.rendering._shared_web_fonts import shared_web_font_script
 from infrastructure.rendering._web_font_assets import source_web_font_script
 
 # Keep the existing diagnostic namespace for callers and log consumers.
@@ -40,11 +42,74 @@ window.MathJax.chtml = Object.assign({{}}, window.MathJax.chtml, {{
 }});
 var templateMathOutput = window.MathJax.output || {{}};
 window.MathJax.output = Object.assign({{}}, templateMathOutput, {{
-  displayOverflow: "linebreak",
+  displayOverflow: "scroll",
   linebreaks: Object.assign({{}}, templateMathOutput.linebreaks, {{
-    inline: true,
+    inline: false,
     width: "100%",
     lineleading: 0.5
+  }})
+}});
+var templateMathOptions = window.MathJax.options || {{}};
+window.MathJax.options = Object.assign({{}}, templateMathOptions, {{
+  renderActions: Object.assign({{}}, templateMathOptions.renderActions, {{
+    // Use the documented find action/MathItem extension point. MathJax 4.0.0's
+    // default finder spreads every DOM text run into push() arguments, exceeding
+    // the browser argument stack on large books even with very little math.
+    find: [10, function (doc) {{
+      if (doc.processed.isSet("findMath")) return;
+      var adaptor = doc.adaptor;
+      adaptor.document = doc.document;
+      var containers = adaptor.getElements(
+        doc.options.elements || [adaptor.body(doc.document)], doc.document
+      );
+      // Retain the pinned HTMLDocument.findPosition source offsets/order
+      // (MathJax-src 4.0.0, ts/handlers/html/HTMLDocument.ts, Apache-2.0).
+      function position(nodes, item, location, delim) {{
+        var parts = nodes[item.n];
+        var index = location.n;
+        var order = item.n;
+        var increment = 1 / (parts.length || 1);
+        for (var part of parts) {{
+          if (index <= part[1] && adaptor.kind(part[0]) === "#text") {{
+            return {{i: order, node: part[0], n: Math.max(index, 0), delim: delim}};
+          }}
+          index -= part[1];
+          order += increment;
+        }}
+        return {{node: null, n: 0, delim: delim}};
+      }}
+      for (var jax of doc.inputJax) {{
+        var list = new doc.options.MathList();
+        if (jax.processStrings) {{
+          var strings = [];
+          var nodes = [];
+          for (var container of containers) {{
+            var found = doc.domStrings.find(container);
+            // Append individually: neither DOM size nor expression count becomes
+            // a function argument count. Keep the scanner's complete run mapping.
+            for (var string of found[0]) strings.push(string);
+            for (var nodeList of found[1]) nodes.push(nodeList);
+          }}
+          for (var item of jax.findMath(strings)) {{
+            list.push(new doc.options.MathItem(
+              item.math, jax, item.display,
+              position(nodes, item, item.start, item.open),
+              position(nodes, item, item.end, item.close)
+            ));
+          }}
+        }} else {{
+          for (var container of containers) {{
+            for (var item of jax.findMath(container)) {{
+              list.push(new doc.options.MathItem(
+                item.math, jax, item.display, item.start, item.end
+              ));
+            }}
+          }}
+        }}
+        doc.math.merge(list);
+      }}
+      doc.processed.set("findMath");
+    }}, "", false]
   }})
 }});
 window.normalizeTemplateMathJaxAria = function () {{
@@ -71,8 +136,8 @@ window.MathJax.startup = Object.assign({{}}, window.MathJax.startup, {{
         .then(async function () {{
           var width = document.documentElement.clientWidth;
           try {{
-            // MathJax 4 MathItem.STATE.METRICS = 110. The default RERENDER
-            // state retains old container metrics and cannot reflow on zoom.
+            // MathJax 4 MathItem.STATE.METRICS = 110. Restart from metrics
+            // after a viewport change rather than retaining old container widths.
             await window.MathJax.startup.document.rerenderPromise(110);
             window.normalizeTemplateMathJaxAria();
             window.templateMathJaxReflowError = null;
@@ -169,7 +234,14 @@ pre > code.sourceCode > span {
   white-space: pre-wrap;
   word-break: break-word;
 }
-mjx-container[display="true"] { max-width: 100%; overflow: visible; }
+.math.inline {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0;
+  overflow-x: auto;
+  vertical-align: middle;
+}
+mjx-container[display="true"] { max-width: 100%; overflow-x: auto; }
 .table-scroll {
   max-width: 100%;
   overflow-x: auto;
@@ -180,7 +252,7 @@ mjx-container[display="true"] { max-width: 100%; overflow: visible; }
   outline: 3px solid var(--brand-1);
   outline-offset: 3px;
 }
-.table-scroll > table { margin-block: 0; min-width: 100%; width: max-content; }"""
+.table-scroll > table { margin-block: 0; display: table; min-width: 100%; width: 100%; }"""
 
 
 def harden_mathjax_script(html_file: Path) -> None:
@@ -194,6 +266,8 @@ def harden_mathjax_script(html_file: Path) -> None:
     content = html_file.read_text(encoding="utf-8")
     if MATHJAX_URL not in content:
         return
+    # Remove the separator from our adjacent config and loader without shifting the insertion point.
+    content = content.replace(f"{_MATHJAX_CONFIG_SCRIPT}\n<script", "<script")
     config_re = re.compile(
         r"<script\b(?=[^>]*\b" + re.escape(_MATHJAX_CONFIG_MARKER) + r"\b)[^>]*>.*?</script>",
         flags=re.IGNORECASE | re.DOTALL,
@@ -268,8 +342,16 @@ def embed_css(html_file: Path, css_file: Path) -> None:
             logger.warning("CSS file not found: %s, skipping CSS embedding", css_file)
             return
         css_content = SHARED_DESIGN_TOKENS_CSS + "\n" + css_file.read_text(encoding="utf-8")
-        content = html_file.read_text(encoding="utf-8")
-        style_tag = f"\n<style>\n{css_content}\n</style>\n" + source_web_font_script()
+        content = read_text_confined(html_file.parent, html_file, max_bytes=64 * 1024 * 1024)
+        if "</head>" not in content and "<head>" not in content:
+            logger.warning("Could not find <head> tag in HTML, CSS not embedded")
+            return
+        font_script = shared_web_font_script(html_file.parent)
+        # Migrate only the exact renderer-owned inline cohort. Authored scripts stay.
+        content = content.replace(source_web_font_script(), "")
+        # A repeated CSS projection must not execute the shared font loader twice.
+        content = content.replace(font_script, "")
+        style_tag = f"\n<style>\n{css_content}\n</style>\n" + font_script
         if "</head>" in content:
             updated = content.replace("</head>", style_tag + "</head>", 1)
         elif "<head>" in content:

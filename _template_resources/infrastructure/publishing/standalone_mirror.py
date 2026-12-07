@@ -28,8 +28,9 @@ The file list always comes from ``git ls-files``, so untracked local noise
 from __future__ import annotations
 
 import hashlib
-import re
+import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -42,44 +43,70 @@ from typing import TYPE_CHECKING, Any
 from infrastructure.core.execution_boundary import build_bounded_env, run_bounded_subprocess
 from infrastructure.core.files.secure_write import atomic_write_bytes_confined, read_bytes_confined
 from infrastructure.core.pipeline.fingerprint_files import observation
+from infrastructure.core.project_paths import _has_manuscript_sources, resolve_source_manuscript_dir
 from infrastructure.fonds.public_scope import PUBLIC_FOND_NAMES as PUBLIC_FOND_NAMES
-from infrastructure.project.copy_exemplar import (
-    _declared_resource_dependencies,
-    _is_clean_resource_path,
-    _is_clean_source_path,
+from infrastructure.project._exemplar_export_policy import (
+    declared_resource_dependencies as _declared_resource_dependencies,
 )
-from infrastructure.project.public_scope import PUBLIC_PROJECT_NAMES
-from infrastructure.project.public_reference_git import GitReference, committed_blobs, inventory
+from infrastructure.project._exemplar_export_policy import (
+    is_clean_resource_path as _is_clean_resource_path,
+)
+from infrastructure.project._exemplar_export_policy import (
+    is_clean_source_path as _is_clean_source_path,
+)
+from infrastructure.project.public_reference_git import GitReference, inventory
 from infrastructure.publishing._standalone_export import canonical_snapshot_export
 from infrastructure.publishing._standalone_git import (
     _GIT_LOCAL_ENVIRONMENT as _GIT_LOCAL_ENVIRONMENT,
+)
+from infrastructure.publishing._standalone_git import (
     _PUBLIC_ROOTS as _PUBLIC_ROOTS,
-    _clean_source_records as _clean_source_records,
+)
+from infrastructure.publishing._standalone_git import (
     _git as _git,
+)
+from infrastructure.publishing._standalone_git import (
     _git_clean_source_inventory as _git_clean_source_inventory,
+)
+from infrastructure.publishing._standalone_git import (
     _git_destination_inventory as _git_destination_inventory,
+)
+from infrastructure.publishing._standalone_git import (
     _git_environment as _git_environment,
-    _git_head_status as _git_head_status,
+)
+from infrastructure.publishing._standalone_git import (
     _git_source_inventory as _git_source_inventory,
 )
-from infrastructure.rules.public_scope import PUBLIC_RULE_NAMES as PUBLIC_RULE_NAMES
-from infrastructure.tools.public_scope import PUBLIC_TOOL_NAMES as PUBLIC_TOOL_NAMES
+from infrastructure.publishing._standalone_mirror_source import (
+    _bound_source,
+    _committed_files,
+    _project_root,
+    _public_source,
+    _tracked_paths,
+    _verify_committed,
+    clean_source_revision,
+    declared_repository,
+)
+from infrastructure.publishing._standalone_mirror_verify import (
+    _assert_source_current,
+    _classify,
+    validate_publication_commit,
+)
 from infrastructure.publishing.publication_tree import (
-    PublicationTarget,
-    PublicationUpdate,
     INVENTORY_NAME,
+    RESOURCE_REFRESH_RECEIPT,
+    PublicationTarget,
     _Budget,
     publication_export_sha256,
     review_plan_sha256,
     update_publication_tree,
     validate_publication_update,
 )
+from infrastructure.rules.public_scope import PUBLIC_RULE_NAMES as PUBLIC_RULE_NAMES
+from infrastructure.tools.public_scope import PUBLIC_TOOL_NAMES as PUBLIC_TOOL_NAMES
 
 if TYPE_CHECKING:
     from infrastructure.publishing.standalone_install_projection import GitInstallProvider
-
-_REPOSITORY_CODE_RE = re.compile(r"^repository-code:\s*(\S+)", re.MULTILINE)
-_REPOSITORY_URL_RE = re.compile(r"https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 
 
 @dataclass(frozen=True)
@@ -218,170 +245,6 @@ def push_admitted_commit(
         return run([f"--git-dir={private}", "push", "--", admitted, f"{revision}:refs/heads/{branch}"])
 
 
-def declared_repository(project_root: Path) -> str:
-    """Read a confined citation and admit only a credential-free GitHub URL."""
-    citation = project_root / "CITATION.cff"
-    if not project_root.exists() or (not citation.exists() and not citation.is_symlink()):
-        return ""
-    content = read_bytes_confined(project_root, citation, max_bytes=1024 * 1024).decode("utf-8")
-    match = _REPOSITORY_CODE_RE.search(content)
-    if not match:
-        return ""
-    repository = match.group(1).rstrip("/").removesuffix(".git")
-    if not _REPOSITORY_URL_RE.fullmatch(repository):
-        raise ValueError("Standalone repository must be a credential-free canonical GitHub HTTPS URL")
-    return repository
-
-
-def _project_root(repo_root: Path, project_rel: str) -> Path:
-    if project_rel not in {f"projects/{name}" for name in PUBLIC_PROJECT_NAMES}:
-        raise ValueError("Standalone mirrors require a canonical public exemplar")
-    project = repo_root / project_rel
-    if project.resolve(strict=True) != project.absolute():
-        raise ValueError("Public exemplar roots must not contain symlinks")
-    return project
-
-
-def _tracked_paths(repo_root: Path, prefix: str) -> list[str]:
-    # NUL separators preserve legitimate spaces/newlines and avoid Git's quoted
-    # path representation. '--' prevents option/pathspec reinterpretation.
-    return [path for path in _git(["ls-files", "-z", "--", prefix], cwd=repo_root).stdout.split("\0") if path]
-
-
-def _public_source(repo_root: Path, source: Path, provider_roots: tuple[Path, ...] = _PUBLIC_ROOTS) -> Path:
-    resolved = source.resolve(strict=True)
-    try:
-        relative = resolved.relative_to(repo_root)
-    except ValueError as exc:
-        raise ValueError("Mirror source escapes the public repository") from exc
-    if not any(relative.is_relative_to(root) for root in provider_roots):
-        raise ValueError("Mirror source provider is outside the public rosters")
-    return resolved
-
-
-def clean_source_revision(repo_root: Path, supplied: str | None = None) -> str:
-    """Admit an actual clean HEAD; user-supplied labels cannot grant source identity."""
-    if supplied is not None and not re.fullmatch(r"[0-9a-f]{7,64}", supplied):
-        raise ValueError("standalone source revision must be an actual hexadecimal HEAD identity")
-    head, resolved, status = _git_head_status(repo_root, supplied)
-    return _clean_source_records(head, resolved, status, supplied)
-
-
-def _committed_files(
-    repo_root: Path,
-    revision: str,
-    budget: _Budget,
-    *,
-    listed: str | None = None,
-    pinned: list[GitReference] | None = None,
-) -> dict[str, tuple[str, str]]:
-    if listed is None:
-        listed = _git(
-            [
-                "ls-tree",
-                "-r",
-                "-z",
-                revision,
-                "--",
-                *(root.as_posix() for root in _PUBLIC_ROOTS),
-                "infrastructure",
-                "pyproject.toml",
-            ],
-            cwd=repo_root,
-        ).stdout
-    records: dict[str, tuple[str, str]] = {}
-    links: dict[str, tuple[str, str]] = {}
-    for entry in listed.split("\0"):
-        if not entry:
-            continue
-        budget.check()
-        header, path = entry.split("\t", 1)
-        mode, kind, identity = header.split(" ")
-        if path in records or path in links:
-            raise ValueError("committed mirror input repeats a provider path")
-        if (mode, kind) == ("160000", "commit"):
-            links[path] = mode, identity
-        elif kind == "blob" and mode in {"100644", "100755", "120000"}:
-            records[path] = mode, identity
-        else:
-            raise ValueError("standalone source contains an unsupported committed provider")
-        if len(records) + len(links) > budget.limits.max_files:
-            raise ValueError("committed mirror input exceeds its finite entry limit")
-    if links:
-        if pinned is None:
-            raise ValueError("pinned mirror source requires retained native reference custody")
-        reference = inventory(repo_root, revision, budget.deadline)
-        if {row.path: (row.mode, row.oid) for row in reference.gitlinks} != links:
-            raise ValueError("pinned mirror declaration differs from its admitted source tree")
-        selected = {
-            row.path: (row.mode, row.oid)
-            for row in reference.files
-            if row.path == "pyproject.toml"
-            or Path(row.path).is_relative_to("infrastructure")
-            or any(Path(row.path).is_relative_to(root) for root in _PUBLIC_ROOTS)
-        }
-        if selected != records:
-            raise ValueError("pinned mirror raw source inventory differs from its admitted source tree")
-        for path, (row, _) in committed_blobs(reference).items():
-            if any(path.startswith(prefix + "/") for prefix in links):
-                if path in records:
-                    raise ValueError("pinned mirror source repeats a committed provider")
-                records[path] = row.mode, row.oid
-                if len(records) > budget.limits.max_files:
-                    raise ValueError("expanded committed mirror input exceeds its finite entry limit")
-        pinned.append(reference)
-    return records
-
-
-def _verify_committed(relative: str, content: bytes, mode: str, committed: dict[str, tuple[str, str]]) -> None:
-    record = committed.get(relative)
-    if record is None or record[0] != mode:
-        raise ValueError("mirror consumed provider differs from its committed path or mode")
-    blob = b"blob " + str(len(content)).encode("ascii") + b"\0" + content
-    # Git object identity is compared in its native format; the export receipt uses SHA-256.
-    digest = hashlib.sha256(blob) if len(record[1]) == 64 else hashlib.sha1(blob, usedforsecurity=False)
-    if digest.hexdigest() != record[1]:
-        raise ValueError("mirror consumed bytes differ from the admitted source commit")
-
-
-def _bound_source(
-    repo_root: Path,
-    source: Path,
-    committed: dict[str, tuple[str, str]],
-    budget: _Budget,
-    provider_roots: tuple[Path, ...] = _PUBLIC_ROOTS,
-) -> Path:
-    """Check every dereferenced link against the admitted public Git tree."""
-    candidate = source
-    for _ in range(17):
-        budget.check()
-        try:
-            parts = candidate.relative_to(repo_root).parts
-        except ValueError as error:
-            raise ValueError("mirror provider escapes the admitted public repository") from error
-        if not any(Path(*parts).is_relative_to(root) for root in provider_roots):
-            raise ValueError("mirror provider chain is outside the public rosters")
-        for index in range(len(parts)):
-            current = repo_root.joinpath(*parts[: index + 1])
-            if current.is_symlink():
-                link = os.readlink(current)
-                _verify_committed(current.relative_to(repo_root).as_posix(), os.fsencode(link), "120000", committed)
-                candidate = Path(os.path.normpath(current.parent / link / Path(*parts[index + 1 :])))
-                break
-        else:
-            return _public_source(repo_root, candidate, provider_roots)
-    raise ValueError("mirror refuses recursive or excessive provider links")
-
-
-def tracked_relative_paths(repo_root: Path, project_rel: str) -> list[str]:
-    """Return exemplar-relative paths of every git-tracked file in the project."""
-    repo_root = repo_root.resolve()
-    _project_root(repo_root, project_rel)
-    prefix = f"{project_rel}/"
-    listed = _tracked_paths(repo_root, project_rel)
-    return [path[len(prefix) :] for path in listed if path.startswith(prefix)]
-
-
 def populate_mirror_tree(
     repo_root: Path, project_rel: str, destination: Path, *, source_revision: str | None = None
 ) -> int:
@@ -509,7 +372,7 @@ def populate_mirror_tree(
                     mode,
                     provider_roots,
                 )
-            atomic_write_bytes_confined(snapshot, target, content, mode=mode)
+            atomic_write_bytes_confined(snapshot, target, content, mode=mode, sync=False)
             count = 1
         if (
             observation(source.lstat()) != observation(initial)
@@ -583,7 +446,7 @@ def populate_mirror_tree(
                     0o755 if initial.st_mode & 0o111 else 0o644,
                     (Path("pyproject.toml"),),
                 )
-            atomic_write_bytes_confined(snapshot, snapshot / "pyproject.toml", content)
+            atomic_write_bytes_confined(snapshot, snapshot / "pyproject.toml", content, sync=False)
         exported = scratch / project_root.name
         canonical_snapshot_export(snapshot, project_rel, exported, source_revision, budget)
         for dependency, paths in resource_inventories.items():
@@ -646,7 +509,9 @@ def populate_mirror_tree(
             content = read_bytes_confined(exported, path, max_bytes=64 * 1024 * 1024)
             budget.check(len(content))
             mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
-            atomic_write_bytes_confined(destination, destination / path.relative_to(exported), content, mode=mode)
+            atomic_write_bytes_confined(
+                destination, destination / path.relative_to(exported), content, mode=mode, sync=False
+            )
             count += 1
             if count > budget.limits.max_files:
                 raise ValueError("canonical mirror export exceeds its finite entry limit")
@@ -654,88 +519,152 @@ def populate_mirror_tree(
         return count
 
 
-def _assert_source_current(
-    repo_root: Path,
-    project_rel: str,
-    revision: str,
-    export_sha256: str,
-    scratch: Path,
-    *,
-    install_projection: bool = False,
-    meta_provider: GitInstallProvider | None = None,
+def _write_resource_receipts(
+    export: Path, destination: Path, resource_roots: tuple[str, ...], provenance: dict[str, Any]
 ) -> None:
-    with tempfile.TemporaryDirectory(prefix="source-recheck-", dir=scratch) as temporary:
-        private = Path(temporary).resolve(strict=True)
-        verification = private / "canonical" if install_projection else private
-        populate_mirror_tree(repo_root, project_rel, verification, source_revision=revision)
-        if install_projection:
-            from infrastructure.publishing.standalone_install_projection import (
-                GitInstallProvider,
-                project_standalone_installation,
-            )
+    """Bind the refreshed resource bytes to the admitted full source export."""
+    manifest_bytes = read_bytes_confined(export, export / ".template-export.json", max_bytes=32 * 1024 * 1024)
+    manifest = json.loads(manifest_bytes)
+    if (
+        manifest["source_commit"] != provenance["source_commit"]
+        or tuple(manifest["resource_dependencies"]) != resource_roots
+    ):
+        raise ValueError("resource scope differs from the admitted export manifest")
+    for resource in resource_roots:
+        prefix = f"_template_resources/{resource}/"
+        files = {path: digest for path, digest in manifest["files"].items() if path.startswith(prefix)}
+        if not files:
+            raise ValueError(f"declared resource {resource!r} has no exported files")
+        relative = Path(prefix) / RESOURCE_REFRESH_RECEIPT
+        reserved = export / relative
+        if reserved.exists() or reserved.is_symlink():
+            raise ValueError("canonical source already contains the mirror resource receipt path")
+        evidence = {
+            **provenance,
+            "resource": resource,
+            "source_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            "resource_files_sha256": hashlib.sha256(
+                json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+        }
+        body = (json.dumps(evidence, sort_keys=True, indent=2) + "\n").encode()
+        previous = destination / relative
+        if previous.exists() or previous.is_symlink():
+            prior_bytes = read_bytes_confined(destination, previous, max_bytes=64 * 1024)
+            prior = json.loads(prior_bytes)
+            prior_base = prior.get("destination_base") if isinstance(prior, dict) else None
+            if (
+                isinstance(prior_base, str)
+                and re.fullmatch(r"[0-9a-f]{40}", prior_base)
+                and prior == {**evidence, "destination_base": prior_base}
+            ):
+                body = prior_bytes
+        atomic_write_bytes_confined(export, reserved, body, mode=0o644)
 
-            projected = private / "projected"
-            project_standalone_installation(
-                verification,
-                projected,
-                root_provider=GitInstallProvider(repo_root, revision),
-                meta_provider=meta_provider,
-            )
-            verification = projected
-        if publication_export_sha256(verification) != export_sha256:
-            raise ValueError("whole standalone export changed before promotion")
-    clean_source_revision(repo_root, revision)
+
+def _validate_resource_delta(destination: Path, roots: tuple[str, ...], arguments: list[str]) -> None:
+    """Require a staged or committed delta restricted to declared resources and ownership."""
+    prefixes = tuple(f"_template_resources/{name}/" for name in roots)
+    paths = _git(arguments, cwd=destination).stdout.split("\0")
+    if any(path and path != INVENTORY_NAME and not path.startswith(prefixes) for path in paths):
+        raise ValueError("resource refresh changed paths outside the declared resource scope")
 
 
-def validate_publication_commit(destination: Path, update: PublicationUpdate, revision: str) -> None:
-    """Verify actual committed managed bytes and names, including ignored-file failures."""
-    budget = _Budget()
-    tree = _git(["ls-tree", "-r", "-z", revision, "--"], cwd=destination).stdout
-    committed: dict[str, tuple[str, str]] = {}
-    for entry in tree.split("\0"):
-        if entry:
-            budget.check()
-            header, path = entry.split("\t", 1)
-            mode, kind, identity = header.split(" ")
-            if kind != "blob" or len(committed) >= budget.limits.max_files:
-                raise ValueError("publication commit contains an unsupported or excessive tree")
-            committed[path] = mode, identity
-    managed = {
-        name
-        for name, record in update.plan["observed_managed_files"].items()
-        if record is not None and name not in update.removed
-    } | update.plan["desired_export_files"].keys()
-    if committed.keys() != managed | set(update.plan["destination_only"]) | {INVENTORY_NAME}:
-        raise ValueError("publication commit names differ from the reviewed destination export")
-    root_metadata = destination.stat()
-    root_identity = root_metadata.st_dev, root_metadata.st_ino
-    for relative in sorted(managed | {INVENTORY_NAME}):
-        content = read_bytes_confined(
-            destination, destination / relative, max_bytes=64 * 1024 * 1024, expected_root_identity=root_identity
+def _preserve_active_manuscript_layout(source: Path, destination: Path) -> None:
+    """Refuse an export that would supersede an existing canonical manuscript."""
+    canonical = destination / "docs" / "manuscript"
+    if (
+        _has_manuscript_sources(source / "manuscript")
+        and canonical.resolve().is_relative_to(destination)
+        and (destination / "manuscript").resolve().is_relative_to(destination)
+        and resolve_source_manuscript_dir(destination) == canonical
+    ):
+        raise ValueError(
+            "standalone mirror export would shadow the destination's active docs/manuscript/ with manuscript/"
         )
-        budget.check(len(content))
-        mode = "100755" if (destination / relative).stat().st_mode & 0o111 else "100644"
-        _verify_committed(relative, content, mode, committed)
-    head, _, status = _git_head_status(destination)
-    if head != revision:
-        raise ValueError("publication destination HEAD changed before push")
-    if status.strip():
-        raise ValueError("publication destination changed after its commit")
 
 
-def _classify(status_output: str) -> tuple[int, int, int]:
-    added = modified = deleted = 0
-    for line in status_output.splitlines():
-        if not line.strip():
-            continue
-        code = line[:2]
-        if code.startswith("A") or code.startswith("?"):
-            added += 1
-        elif code.startswith("D"):
-            deleted += 1
-        else:
-            modified += 1
-    return added, modified, deleted
+def _map_manuscript_export_to_docs(export: Path) -> bool:
+    """Move a populated legacy manuscript export into the docs layout."""
+    source = export / "manuscript"
+    if not _has_manuscript_sources(source):
+        return False
+    target = export / "docs" / "manuscript"
+    if target.exists() or target.is_symlink():
+        raise ValueError("standalone export contains both manuscript/ and docs/manuscript/ sources")
+    manifest_path = export / ".template-export.json"
+    manifest = json.loads(read_bytes_confined(export, manifest_path, max_bytes=64 * 1024 * 1024))
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, dict):
+        raise ValueError("standalone export manifest has no file inventory")
+    remapped: dict[str, Any] = {}
+    for relative, digest in files.items():
+        if not isinstance(relative, str):
+            raise ValueError("standalone export manifest contains a non-string path")
+        mapped = (
+            "docs/manuscript/" + relative.removeprefix("manuscript/")
+            if relative.startswith("manuscript/")
+            else relative
+        )
+        if mapped in remapped:
+            raise ValueError("standalone export manuscript layout mapping collides")
+        remapped[mapped] = digest
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source.rename(target)
+    manifest["files"] = remapped
+    atomic_write_bytes_confined(
+        export,
+        manifest_path,
+        (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+    )
+    return True
+
+
+def _adapt_active_manuscript_layout(export: Path, destination: Path) -> bool:
+    """Match a legacy source manuscript to an existing docs manuscript mirror."""
+    canonical = destination / "docs" / "manuscript"
+    if not (
+        canonical.resolve().is_relative_to(destination)
+        and (destination / "manuscript").resolve().is_relative_to(destination)
+        and resolve_source_manuscript_dir(destination) == canonical
+    ):
+        return False
+    return _map_manuscript_export_to_docs(export)
+
+
+def _migrate_active_manuscript_inventory(destination: Path) -> bool:
+    """Rebind missing legacy ownership before the canonical source refresh."""
+    inventory_path = destination / INVENTORY_NAME
+    if not inventory_path.is_file():
+        return False
+    payload = json.loads(read_bytes_confined(destination, inventory_path, max_bytes=64 * 1024 * 1024))
+    files = payload.get("files") if isinstance(payload, dict) else None
+    if not isinstance(files, dict):
+        raise ValueError("standalone publication inventory has no file inventory")
+    remapped: dict[str, Any] = {}
+    changed = False
+    for relative, record in files.items():
+        if not isinstance(relative, str):
+            raise ValueError("standalone publication inventory contains a non-string path")
+        mapped = relative
+        if relative.startswith("manuscript/") and not (destination / relative).exists():
+            candidate = destination / "docs" / relative
+            if candidate.is_file():
+                read_bytes_confined(destination, candidate, max_bytes=64 * 1024 * 1024)
+                mapped = "docs/" + relative
+                changed = True
+        if mapped in remapped:
+            raise ValueError("active manuscript inventory migration collides")
+        remapped[mapped] = record
+    if not changed:
+        return False
+    payload["files"] = remapped
+    atomic_write_bytes_confined(
+        destination,
+        inventory_path,
+        (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+    )
+    return True
 
 
 def sync_exemplar(
@@ -750,6 +679,7 @@ def sync_exemplar(
     quarantine_root: Path | None = None,
     install_projection: bool = False,
     meta_provider: GitInstallProvider | None = None,
+    resources_only: bool = False,
 ) -> MirrorResult:
     """Sync one exemplar into its standalone repository.
 
@@ -758,6 +688,8 @@ def sync_exemplar(
     touches a public repository. Supplied removal authority additionally requires
     caller-retained quarantine; no remote update occurs until ``commit=True``.
     """
+    if type(resources_only) is not bool or resources_only and install_projection:
+        raise ValueError("resource-only sync and installation projection are separate modes")
     if type(install_projection) is not bool or meta_provider is not None and not install_projection:
         raise ValueError("Meta installation providers require explicit installation projection")
     project_rel = project_rel or f"projects/templates/{exemplar}"
@@ -774,6 +706,9 @@ def sync_exemplar(
         export.mkdir()
         populate_mirror_tree(repo_root, project_rel, export, source_revision=revision)
         source_export_sha256 = publication_export_sha256(export)
+        resource_roots = _declared_resource_dependencies(export) if resources_only else ()
+        if resources_only and not resource_roots:
+            return MirrorResult(exemplar, repository, "SKIP: no declared resources", export_kind="resources")
         projection_sha256 = ""
         if install_projection:
             from infrastructure.publishing.standalone_install_projection import (
@@ -790,16 +725,6 @@ def sync_exemplar(
             projection_sha256 = hashlib.sha256(
                 read_bytes_confined(export, export / PROJECTION_NAME, max_bytes=64 * 1024 * 1024)
             ).hexdigest()
-        export_sha256 = publication_export_sha256(export)
-        _assert_source_current(
-            repo_root,
-            project_rel,
-            revision,
-            export_sha256,
-            scratch,
-            install_projection=install_projection,
-            meta_provider=meta_provider,
-        )
         if declared_repository(export) != repository:
             raise ValueError("standalone destination declaration differs from the admitted source export")
         work = scratch / "repo"
@@ -809,10 +734,39 @@ def sync_exemplar(
         if clone.returncode != 0:
             return MirrorResult(exemplar, repository, "SKIP: clone failed")
 
+        adapted_manuscript_layout = _adapt_active_manuscript_layout(export, work)
+        export_sha256 = publication_export_sha256(export)
+        _assert_source_current(
+            repo_root,
+            project_rel,
+            revision,
+            export_sha256,
+            scratch,
+            install_projection=install_projection,
+            meta_provider=meta_provider,
+            adapt_manuscript_layout=adapted_manuscript_layout,
+        )
+        if adapted_manuscript_layout:
+            _migrate_active_manuscript_inventory(work)
         branch = _git(["symbolic-ref", "--short", "HEAD"], cwd=work).stdout.strip()
         destination_revision = _git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=work).stdout.strip()
         target = PublicationTarget(repository, branch)
         _validate_git_destination_current(admitted, work)
+        if resource_roots:
+            _write_resource_receipts(
+                export,
+                work,
+                resource_roots,
+                {
+                    "schema_version": "template-mirror-resource-refresh/1",
+                    "source_commit": revision,
+                    "source_export_sha256": source_export_sha256,
+                    "destination": target.payload(),
+                    "destination_base": destination_revision,
+                },
+            )
+        else:
+            _preserve_active_manuscript_layout(export, work)
         update = update_publication_tree(
             export,
             work,
@@ -820,6 +774,7 @@ def sync_exemplar(
             removal_plan=removal_plan,
             reviewed_plan_sha256=reviewed_plan_sha256,
             quarantine_root=quarantine_root,
+            resource_roots=resource_roots,
         )
         evidence: dict[str, Any] = {
             "managed_export_parity": update.managed_export_parity,
@@ -827,11 +782,15 @@ def sync_exemplar(
             "removal_plan": update.plan,
             "removal_plan_sha256": review_plan_sha256(update.plan),
             "source_commit": revision,
-            "export_kind": "install-projection" if install_projection else "source",
+            "export_kind": "resources" if resource_roots else "install-projection" if install_projection else "source",
             "source_export_sha256": source_export_sha256,
             "install_projection_sha256": projection_sha256,
         }
         _git(["add", "-A"], cwd=work)
+        if resource_roots:
+            _validate_resource_delta(
+                work, resource_roots, ["diff", "--cached", "--no-renames", "--name-only", "-z", "--"]
+            )
         added, modified, deleted = _classify(_git(["status", "--porcelain"], cwd=work).stdout)
         if update.stale_managed:
             return MirrorResult(
@@ -845,6 +804,7 @@ def sync_exemplar(
             scratch,
             install_projection=install_projection,
             meta_provider=meta_provider,
+            adapt_manuscript_layout=adapted_manuscript_layout,
         )
         validate_publication_update(work, target, update)
         if _git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=work).stdout.strip() != destination_revision:
@@ -866,6 +826,14 @@ def sync_exemplar(
             "docs/guides/publication-runbook.md. Destination-only publication "
             "evidence is preserved; source removals require an exact reviewed manifest."
         )
+        if resource_roots:
+            message = (
+                f"Refresh declared Template mirror resources\n\n"
+                f"Source: {revision}\n"
+                f"Source-Export-SHA256: {source_export_sha256}\n"
+                f"Resources: {', '.join(resource_roots)}"
+            )
+        parent = destination_revision
         _git(["commit", "--quiet", "-m", message], cwd=work)
         destination_revision = _git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=work).stdout.strip()
         _assert_source_current(
@@ -876,9 +844,28 @@ def sync_exemplar(
             scratch,
             install_projection=install_projection,
             meta_provider=meta_provider,
+            adapt_manuscript_layout=adapted_manuscript_layout,
         )
         validate_publication_update(work, target, update)
         validate_publication_commit(work, update, destination_revision)
+        if resource_roots:
+            if _git(["rev-parse", "HEAD^"], cwd=work).stdout.strip() != parent:
+                raise ValueError("resource refresh is no longer based on the admitted destination")
+            _validate_resource_delta(
+                work,
+                resource_roots,
+                [
+                    "diff-tree",
+                    "--no-commit-id",
+                    "-r",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    parent,
+                    destination_revision,
+                    "--",
+                ],
+            )
         if _git(["symbolic-ref", "--short", "HEAD"], cwd=work).stdout.strip() != branch:
             raise ValueError("standalone destination branch changed before push")
         _validate_git_destination_current(admitted, work)
@@ -891,12 +878,8 @@ def sync_exemplar(
 
 __all__ = [
     "MirrorResult",
-    "declared_repository",
-    "clean_source_revision",
     "populate_mirror_tree",
     "sync_exemplar",
-    "validate_publication_commit",
     "validate_git_destination",
     "push_admitted_commit",
-    "tracked_relative_paths",
 ]

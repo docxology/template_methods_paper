@@ -29,6 +29,7 @@ from infrastructure.core.execution_boundary import (
 from infrastructure.reporting.native_format_portable_custody import (
     executable_observation,
 )
+from infrastructure.reporting.native_original_progress import _preflight_worker_phase
 
 from infrastructure.reporting.native_tool_process_inputs import (
     _nomination_observation as _nomination_observation,
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
 
 SCHEMA = "template-original-native-tool-process-v1"
 STDIN_SCHEMA = "template-original-native-tool-stdin-process-v2"
-LOADER_SCHEMA = "template-original-native-loader-tool-process-v3"
+LOADER_SCHEMA = "template-original-native-loader-tool-process-v5"
 # Even six-byte JSON escaping of the complete text stays inside one 64 MiB artifact.
 MAX_STREAM_BYTES = 8 * 1024 * 1024
 _LIVE_OWNER_KEY = object()
@@ -94,16 +95,24 @@ class NativeLiveToolProcess:
         if (
             not self._active
             or self._owner_pid != os.getpid()
-            or self._process.poll() is not None
             or not isinstance(actual_arguments, (list, tuple))
             or tuple(actual_arguments) != self._command
             or not self._guardian.armed
-            or self._guardian.process.poll() is not None
         ):
             raise ValueError("native interaction lost its actual live original process")
+        outcome = self._process.poll()
+        if outcome is not None:
+            raise ValueError(f"native interaction lost its actual live original process (signed OS exit {outcome})")
+        guardian_outcome = self._guardian.process.poll()
+        if guardian_outcome is not None:
+            raise ValueError(f"native interaction lost its actual live guardian (signed OS exit {guardian_outcome})")
 
     def observe_original_os_exit(self) -> int:
-        """Reap this genuine Popen's signed OS result, preserving its clock."""
+        """Reap after a validated terminal transition without requiring a live poll.
+
+        argv, owner and guardian custody still fail closed; the terminal observer
+        separately authenticates PID/birth and requires its complete callback roster.
+        """
         _remaining(self._deadline)
         actual_arguments = self._process.args
         if (
@@ -238,6 +247,8 @@ def run_native_tool_process(
             loader.collect(loader_owner)
         except BaseException as error:
             loader_errors.append(error)
+            if loader is not None:
+                loader.abort()
 
     def monitor_streams() -> None:
         while not monitor_stop.wait(0.05):
@@ -259,7 +270,9 @@ def run_native_tool_process(
         "guardian_finished": False,
         "final_token_sweep_matched_pids": None,
     }
+    _preflight_worker_phase("streams-open-begin", purpose, deadline)
     with stdout_path.open("xb") as stdout, stderr_path.open("xb") as stderr:
+        _preflight_worker_phase("streams-open-end", purpose, deadline)
         try:
             if stdin_path is not None:
                 stdin_stream = os.fdopen(
@@ -268,6 +281,19 @@ def run_native_tool_process(
                 )
                 payload["schema_version"] = STDIN_SCHEMA
                 payload["stdin_input_before"] = _stdin_observation(stdin_stream, stdin_path, deadline)
+            from infrastructure.reporting._native_hosted_launch import current_fixed_reader_launch
+
+            hosted_route = current_fixed_reader_launch(
+                directory, name, arguments, cwd=cwd, environment=env, deadline=deadline, purpose=purpose
+            )
+            if hosted_route is not None and (
+                loader is not None
+                or stdin_path is not None
+                or while_live is not None
+                or not preserve_nominated_launcher
+            ):
+                raise ValueError("fixed hosted reader cannot select another native instrumentation/interaction role")
+            _preflight_worker_phase("nomination-begin", purpose, deadline)
             selected_env = build_bounded_env(env)
             selected = shutil.which(name, path=selected_env.get("PATH"))
             if not selected:
@@ -288,7 +314,9 @@ def run_native_tool_process(
             ]
             payload["launcher_preserved"] = preserve_nominated_launcher
             payload["nominated_identity_before"] = _nomination_observation(nominated)
+            _preflight_worker_phase("nomination-end", purpose, deadline)
 
+            _preflight_worker_phase("guardian-start", purpose, deadline)
             process_env, run_token = build_bounded_run_env(selected_env)
             bounded_env = dict(process_env)
             guardian = start_bounded_run_guardian(
@@ -299,6 +327,7 @@ def run_native_tool_process(
             if guardian is None:
                 raise ValueError("actual native tool requires its independent owned guardian")
             cleanup["guardian_pid"] = guardian.process.pid
+            _preflight_worker_phase("guardian-ready", purpose, deadline, pid=guardian.process.pid)
             _remaining(deadline)
             payload["launch_begin"] = _stamp()
             if loader is not None:
@@ -307,16 +336,21 @@ def run_native_tool_process(
                 process_env = loader.prepare_env(process_env, deadline=deadline, purpose=purpose)
                 payload["schema_version"] = LOADER_SCHEMA
                 payload["loader_stdin"] = stdin_stream is not None
+                payload["library_descriptor"] = {
+                    "descriptor": loader.inherited_library_descriptor(),
+                    "identity": dict(loader.compiled.identity),
+                }
             from infrastructure.reporting.native_environment_custody import capture_native_environment
 
-            payload["environment_custody"] = capture_native_environment(
-                env,
-                selected_env,
-                bounded_env,
-                process_env,
-                run_token,
-                loader,
-            )
+            _preflight_worker_phase("environment-begin", purpose, deadline)
+            if hosted_route is not None:
+                process_env, payload["environment_custody"] = hosted_route.capture(selected_env, bounded_env, run_token)
+            else:
+                payload["environment_custody"] = capture_native_environment(
+                    env, selected_env, bounded_env, process_env, run_token, loader
+                )
+            _preflight_worker_phase("environment-end", purpose, deadline)
+            _preflight_worker_phase("worker-popen-begin", purpose, deadline)
             process = subprocess.Popen(
                 payload["command"],
                 cwd=cwd,
@@ -325,10 +359,14 @@ def run_native_tool_process(
                 stdout=stdout,
                 stderr=stderr,
                 start_new_session=True,
+                pass_fds=() if loader is None else (loader.inherited_library_descriptor(),),
             )
+            _preflight_worker_phase("worker-popen-returned", purpose, deadline, pid=process.pid)
             payload["pid"] = process.pid
             payload["launch_returned"] = _stamp()
+            _preflight_worker_phase("arm-begin", purpose, deadline)
             guardian.arm(root_pid=process.pid, run_token=run_token, deadline_monotonic=deadline)
+            _preflight_worker_phase("arm-end", purpose, deadline)
             cleanup["guardian_armed"] = guardian.armed
             monitor = threading.Thread(target=monitor_streams, name="native-tool-owned-streams", daemon=True)
             monitor.start()
@@ -371,7 +409,9 @@ def run_native_tool_process(
                 finally:
                     owner._close_owner()
                     interaction["end"] = _stamp()
+            _preflight_worker_phase("wait-begin", purpose, deadline)
             process.wait(timeout=_remaining(deadline))
+            _preflight_worker_phase("wait-end", purpose, deadline)
             payload["root_reaped"] = _stamp()
             if loader_thread is not None:
                 loader_thread.join(timeout=_remaining(deadline))
@@ -387,9 +427,10 @@ def run_native_tool_process(
             payload["diagnostics"].append(f"{type(error).__name__}: {error}")
             payload["timed_out"] = isinstance(error, (TimeoutError, subprocess.TimeoutExpired))
         finally:
+            _preflight_worker_phase("cleanup-begin", purpose, deadline)
+            if loader is not None:
+                loader.abort()
             if loader_thread is not None and loader_thread.is_alive():
-                if loader is not None:
-                    loader.abort()
                 loader_thread.join(timeout=max(0.0, deadline - time.monotonic()))
                 if loader_thread.is_alive():
                     payload["diagnostics"].append("actual Source loader thread did not close inside original deadline")
@@ -455,7 +496,9 @@ def run_native_tool_process(
                         payload["root_reaped"] = _stamp()
                 cleanup["root_reaped"] = process is not None and process.returncode is not None
                 cleanup["end"] = _stamp()
+                _preflight_worker_phase("cleanup-end", purpose, deadline)
     payload["cleanup"] = cleanup
+    _preflight_worker_phase("retention-begin", purpose, deadline)
     if observed_processes is not None:
         # Direct independently reaped Popen/guardian facts survive later
         # executable/stream/JSON retention failure. They remain DATA and cannot
@@ -513,4 +556,5 @@ def run_native_tool_process(
         record_path.write_text(json.dumps(payload, indent=2) + "\n")
     if original_error is not None and not isinstance(original_error, Exception):
         raise original_error
+    _preflight_worker_phase("retention-end", purpose, deadline)
     return payload

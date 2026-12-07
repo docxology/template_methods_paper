@@ -16,7 +16,14 @@ from typing import Any, cast
 from infrastructure.core.config.queries import get_testing_config
 from infrastructure.core.files.coverage_cleanup import clean_coverage_files
 from infrastructure.core.files.project_lock import project_output_lock
+from infrastructure.core.files.secure_write import atomic_write_bytes_confined
 from infrastructure.core.logging.utils import get_logger, log_header, log_substep, log_success
+from infrastructure.core.testing.coverage_policy import (
+    PYTEST_HELP_PROBE_TIMEOUT_SECONDS,
+    PYTEST_PROCESS_PLUGIN,
+    coverage_free_subprocess_env,
+)
+from infrastructure.core.testing.test_runner_outputs import project_test_report_directory
 from infrastructure.core.testing.pytest_orchestration import (
     DEFAULT_TEST_PROFILE,
     INFRASTRUCTURE_TEST_SCOPES,
@@ -46,6 +53,11 @@ from infrastructure.core.testing.project_test_runtime import (
     build_audited_project_test_command,
     project_test_deadline,
     remaining_test_budget,
+)
+from infrastructure.core.testing.project_test_measurement import (
+    MeasurementIneligible,
+    prepare_measurement,
+    publish_measurement,
 )
 from infrastructure.core.runtime.python_binding import analysis_runtime_binding
 from infrastructure.core.pipeline.outcomes import RunResult, StageOutcome, StageStatus
@@ -91,6 +103,7 @@ def _build_infrastructure_suite_config(
         streaming_subprocess=True,
         coverage_cleanup_scope_dir=None,
         coverage_cleanup_recursive=False,
+        coverage_enabled=scope == "full",
     )
 
 
@@ -196,16 +209,17 @@ def run_infrastructure_tests(
     cmd.extend(resolve_infrastructure_test_paths(repo_root, scope))
     if full_scope:
         cmd.append("--cov=infrastructure")
+    else:
+        cmd.extend(("-p", PYTEST_PROCESS_PLUGIN))
     infra_marker = build_profile_marker_expression(selection)
     if infra_marker:
         cmd.extend(["-m", infra_marker])
     cmd.extend(resolve_xdist_args(parallel))
 
-    env = os.environ.copy()
+    env = os.environ.copy() if full_scope else coverage_free_subprocess_env()
     env.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "matplotlib"))
     coverage_json_paths: list[Path] = []
     if full_scope:
-        apply_coverage_datafile(cmd, env, ".coverage.infra")
         coverage_json_paths = [
             repo_root / "coverage_infra.json",
             repo_root / "coverage.json",
@@ -236,21 +250,26 @@ def run_infrastructure_tests(
             TestSuiteResults, {"exit_code": exc.exit_code, "original_exit_code": exc.original_exit_code}
         )
 
-    # Admission and command construction precede mutation of existing evidence.
-    # Root-only cleanup preserves concurrently running lifecycle projects.
-    clean_coverage_files(repo_root, recursive=False)
-
-    if discovery_preflight_enabled(env=env):
-        log_discovered_tests(
-            cmd,
-            repo_root,
-            env,
-            f"infrastructure ({scope})",
-            timeout_seconds=parse_test_discovery_timeout(scope),
-        )
-
     test_results: dict[str, Any] = {}
     try:
+        if full_scope:
+            apply_coverage_datafile(
+                cmd,
+                env,
+                ".coverage.infra",
+                cwd=repo_root,
+                timeout_seconds=min(PYTEST_HELP_PROBE_TIMEOUT_SECONDS, remaining_test_budget(deadline)),
+            )
+            remaining_test_budget(deadline)
+            clean_coverage_files(repo_root, recursive=False)
+        if discovery_preflight_enabled(env=env):
+            log_discovered_tests(
+                cmd,
+                repo_root,
+                env,
+                f"infrastructure ({scope})",
+                timeout_seconds=min(parse_test_discovery_timeout(scope), remaining_test_budget(deadline)),
+            )
         config = _build_infrastructure_suite_config(
             cmd=cmd,
             env=env,
@@ -418,15 +437,25 @@ def _run_project_tests_impl(
             },
         )
 
+    selection = resolve_test_profile(
+        profile,
+        include_slow=include_slow,
+        include_long_running=include_long_running,
+        include_ollama_tests=include_ollama_tests,
+        include_bench=include_bench,
+    )
+
     try:
         cmd = build_project_pytest_command(
             project_root,
             [
                 str(project_root / "tests"),
                 f"--cov={project_root / 'src'}",
+                "--cov-branch",
             ],
             interpreter=_selected,
             deadline=deadline,
+            generated_profile=selection,
         )
     except ProjectTestRuntimeError as exc:
         logger.error("Project provider-root discovery refused: %s", exc)
@@ -447,7 +476,6 @@ def _run_project_tests_impl(
     )
     env.pop("COVERAGE_PROCESS_START", None)
 
-    apply_coverage_datafile(cmd, env, str(project_root / ".coverage.project"))
     cmd.extend(
         [
             "--cov-report=term-missing",
@@ -457,45 +485,46 @@ def _run_project_tests_impl(
             "--tb=short",
         ]
     )
-    # Opt-in live LLM tests (``@pytest.mark.requires_ollama``) are excluded from
-    # the default project gate, matching both the infrastructure runner and the
-    # multi-project CI path (``--all-projects --public-projects``). They require a
-    # live Ollama daemon plus the ``llm`` dependency group and are run separately
-    # with ``--include-ollama-tests`` / ``pytest -m requires_ollama``.
-    selection = resolve_test_profile(
-        profile,
-        include_slow=include_slow,
-        include_long_running=include_long_running,
-        include_ollama_tests=include_ollama_tests,
-        include_bench=include_bench,
-    )
-    project_marker = build_profile_marker_expression(selection)
-    if project_marker:
-        cmd.extend(["-m", project_marker])
+    # Nominate confined runtime storage without requiring the optional plugin
+    # to load or replacing an explicitly selected nondefault user destination.
+    benchmark_store = project_root / "output/.pipeline/benchmarks"
+    atomic_write_bytes_confined(project_root, benchmark_store / ".owner", b"template-project-benchmark-storage\n")
+    cmd.append(f"--template-benchmark-storage={benchmark_store}")
     cmd.extend(resolve_xdist_args(parallel))
     if quiet:
         cmd.extend(["-q"])
     prepend_uv_to_path(env)
 
-    # Both the runtime and all invocation options have been admitted. A missing
-    # interpreter or invalid verifier declaration must retain prior evidence.
-    clean_coverage_files(repo_root, scope_dir=project_root)
-
-    # Large private projects can legitimately expose tens of thousands of
-    # parametrized tests. Use the full-suite discovery budget here; the former
-    # 30-second default produced a misleading warning even when collection
-    # completed successfully moments later.
-    if discovery_preflight_enabled(env=env):
-        log_discovered_tests(
-            cmd,
-            repo_root,
-            env,
-            f"project '{project_name}'",
-            timeout_seconds=parse_test_discovery_timeout("full"),
-        )
-
     test_results: dict[str, Any] = {}
     try:
+        apply_coverage_datafile(
+            cmd,
+            env,
+            str(project_root / ".coverage.project"),
+            cwd=project_root,
+            timeout_seconds=min(PYTEST_HELP_PROBE_TIMEOUT_SECONDS, remaining_test_budget(deadline)),
+        )
+        remaining_test_budget(deadline)
+        clean_coverage_files(repo_root, scope_dir=project_root)
+
+        if discovery_preflight_enabled(env=env):
+            log_discovered_tests(
+                cmd,
+                project_root,
+                env,
+                f"project '{project_name}'",
+                timeout_seconds=min(parse_test_discovery_timeout("full"), remaining_test_budget(deadline)),
+            )
+        observation = prepare_measurement(
+            repo_root,
+            project_root,
+            _selected,
+            cast(dict[str, Any], runtime["binding"]),
+            cmd,
+            env,
+            floor=project_threshold,
+            deadline=deadline,
+        )
         config = _build_generic_project_suite_config(
             project_name=project_name,
             project_root=project_root,
@@ -529,6 +558,17 @@ def _run_project_tests_impl(
         if not unchanged_runtime and exit_code == 0:
             exit_code = 75
         if exit_code == 0:
+            remaining_test_budget(deadline)
+            if observation is not None:
+                try:
+                    publish_measurement(observation, original_exit_code=test_results["original_exit_code"])
+                except MeasurementIneligible as exc:
+                    # Ineligible serial selection (e.g. genuine skips/xdist)
+                    # retains the actual suite result and grants no reuse.
+                    logger.warning("Project tests completed without composable measurement: %s", exc)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    logger.error("Original project measurement custody refused: %s", exc)
+                    exit_code = 75
             remaining_test_budget(deadline)
         test_results["selected_runtime"] = runtime
         test_results["exit_code"] = exit_code
@@ -639,10 +679,10 @@ def execute_test_pipeline(
             project_results,
             repo_root,
             include_coverage_details=not project_blocked,
-            include_infrastructure_coverage=run_infra,
+            include_infrastructure_coverage=run_infra and infra_scope == "full",
             project_root=resolve_project_root(repo_root, project_name),
         )
-        output_dir = resolve_project_root(repo_root, project_name) / "output" / "reports"
+        output_dir = project_test_report_directory(resolve_project_root(repo_root, project_name))
         save_test_report_to_files(report, output_dir)
         report_results(infra_exit, project_exit, infra_results, project_results, report, project_name)
     elif run_infra:

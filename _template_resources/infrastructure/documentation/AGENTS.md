@@ -11,13 +11,13 @@ tree instead of copying volatile literals into prose.
 
 | Area | Files | Role |
 | --- | --- | --- |
-| Figures and manuscript helpers | `figure_manager.py`, `generated_figure_registry.py`, `image_manager.py`, `markdown_integration.py` | Interactive figure management plus deterministic, fail-closed pipeline registries, insertion, table-of-figures, and cross-reference helpers. |
+| Figure metadata and registries | `figure_manager.py`, `generated_figure_registry.py` | Label-indexed metadata persistence plus deterministic, fail-closed registries derived from the files emitted by project pipelines. Manuscripts use Pandoc image syntax and bracket-cite cross-references. |
 | API docs | `api_reference_gen.py`, `glossary_gen.py` | AST-derived public API docs and marker injection. |
 | Pipeline docs | `stage_table.py` | Stage table and `STAGE_SUMMARY` counts rendered from `core/pipeline/pipeline.yaml`. |
 | Generated facts | `counts_doc.py`, `counts_coverage.py`, `active_projects_doc.py`, `architecture_overview.py` | `docs/_generated/COUNTS.md`, source-bound coverage provenance, active projects, architecture diagram and accessible topology summary. |
 | Backlog contracts | `backlog.py`, `backlog_normalizer.py` | Future-only root/public TODO validation, stable-ID checks, lifecycle-path hygiene, and idempotent exemplar backlog normalization. |
 | Publication docs | `publication_records.py`, `_publication_records_{types,load,render,external,check}.py`, `publication_standalone.py` | DOI/archive/config/GitHub publication matrix plus generated publication-identity blocks in every canonical exemplar's `STANDALONE.md`. Public imports stay on `publication_records`. |
-| Doc reference audits | `doc_module_refs.py` | Resolves every `infrastructure.*` dotted path in `docs/`, `README.md`, and `AGENTS.md` to a real module, so module splits cannot silently stale documentation (thin CLI: `scripts/audit/check_doc_module_refs.py`; tests: [`tests/infra_tests/audit/`](https://github.com/docxology/template/tree/d160eb9c90eec18e365117c3ccaef731c47d8604/tests/infra_tests/audit)). |
+| Doc reference audits | `doc_module_refs.py` | Resolves every `infrastructure.*` dotted path in `docs/`, `README.md`, and `AGENTS.md` to a real module, so module splits cannot silently stale documentation (thin CLI: `scripts/audit/check_doc_module_refs.py`; tests: [`tests/infra_tests/audit/`](https://github.com/docxology/template/tree/main/tests/infra_tests/audit)). |
 
 ## Boundaries
 
@@ -63,11 +63,13 @@ tree instead of copying volatile literals into prose.
   nonignored project input, including source, tests, scripts, configuration,
   data, manuscripts, and dependency locks. Generated output plus runtime,
   build, cache, and environment artifacts are excluded; changing the inventory
-  contract without a schema/mode bump fails closed with a `RuntimeError` during provenance recomputation and requires canonical provenance refresh; a
-A shape change shipped without the version bump is exactly the known-wrong inventory state this requirement exists to prevent.
-Identity receipt validation supplies the failure case: mutating inventory-bearing content without the schema/mode bump yields hashes that disagree with the canonical provenance and the refresh fails.
-  stale source-inventory mode fails closed with a `RuntimeError` during
-  provenance recomputation. Active's
+  contract requires a schema/mode bump and canonical provenance refresh.
+  Ordinary source-input changes require rerunning the affected coverage gates
+  and refreshing canonical provenance; they do not require a schema/mode bump.
+  Validation fails closed with a `RuntimeError` for unsupported inventory modes
+  or stale, missing, or mismatching project and measurement-support identities.
+  Keep the negative identity-receipt case: retained hashes that disagree with
+  the recomputed canonical identity must fail. Active's
   repository-level support closure has its own recorded identity: contract-bearing
   files are content-hashed, while generated `docs/_generated/COUNTS.md` and the
   sibling-exemplar directory marker bind only path, type, and existence to avoid a
@@ -80,6 +82,8 @@ Identity receipt validation supplies the failure case: mutating inventory-bearin
   is written.
 
 ## Public Commands
+
+Run the commands and tests below from the root of a Template checkout.
 
 ```bash
 uv run python scripts/docgen/counts.py --check
@@ -113,4 +117,4 @@ long-lived docs, generated-doc producers, or hardcoded-count policy.
 
 - [`README.md`](README.md)
 - [`../skills/AGENTS.md`](../skills/AGENTS.md)
-- [`../../docs/_generated/AGENTS.md`](https://github.com/docxology/template/blob/d160eb9c90eec18e365117c3ccaef731c47d8604/docs/_generated/AGENTS.md)
+- [`docs/_generated/AGENTS.md`](https://github.com/docxology/template/blob/main/docs/_generated/AGENTS.md)

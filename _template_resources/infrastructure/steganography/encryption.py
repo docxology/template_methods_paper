@@ -171,13 +171,9 @@ def apply_pdf_password(
 
     reader = PdfReader(str(input_pdf))
     writer = PdfWriter()
-
-    for page in reader.pages:
-        writer.add_page(page)
-
-    # Copy existing metadata
-    if reader.metadata:
-        writer.add_metadata({k: v for k, v in reader.metadata.items() if isinstance(v, str)})
+    # Preserve the whole document catalog (including XMP and attachments)
+    # assembled by earlier techniques, then apply fresh PDF encryption.
+    writer.clone_document_from_reader(reader)
 
     writer.encrypt(
         user_password=user_password,
@@ -192,7 +188,7 @@ def apply_pdf_password(
     return output_pdf
 
 
-def generate_document_id() -> str:
+def generate_document_id(*, deterministic: bool | None = None, timestamp: str | None = None) -> str:
     """Generate a unique document identifier (UUID4-style hex token).
 
     When ``STEGANOGRAPHY_DETERMINISTIC`` is active, the identifier is
@@ -200,10 +196,9 @@ def generate_document_id() -> str:
     consecutive runs against the same ``HEAD`` yield byte-identical PDFs.
     Otherwise it is a 16-byte cryptographically random hex token.
     """
-    from infrastructure.steganography.config import resolve_build_timestamp
+    from infrastructure.steganography.config import deterministic_build_enabled, resolve_build_timestamp
 
-    env = os.environ.get("STEGANOGRAPHY_DETERMINISTIC", "").strip().lower()
-    if env in {"1", "true", "yes", "on"}:
-        ts = resolve_build_timestamp()
+    if deterministic_build_enabled(deterministic):
+        ts = timestamp if timestamp is not None else resolve_build_timestamp(deterministic=True)
         return hashlib.sha256(f"steg-doc-id|{ts}".encode("utf-8")).hexdigest()[:32]
     return secrets.token_hex(16)

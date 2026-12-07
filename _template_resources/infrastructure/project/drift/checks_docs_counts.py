@@ -76,8 +76,9 @@ def _strip_code_fences(text: str) -> str:
 # At most ONE qualifier word between the number and the noun, so both the original
 # "1234 infrastructure tests" and the bare "279 tests" are caught. Allowing two
 # words matched "max_tokens=500 for fallback tests", where 500 is a token limit.
+# Counts are integer tokens, never components of a dotted version or decimal.
 _TEST_COUNT_RE = re.compile(
-    r"\b(\d{2,3}(?:,\d{3})*|\d{2,5})\s+(?:[A-Za-z][A-Za-z-]*\s+)?(?:tests|passed)\b",
+    r"(?<![\w.])(\d{2,3}(?:,\d{3})*|\d{2,5})\s+(?:[A-Za-z][A-Za-z-]*\s+)?(?:tests|passed)\b",
     re.IGNORECASE,
 )
 # "Stage 12 tests" is a pipeline stage, not a measured total.
@@ -189,12 +190,11 @@ def check_docs_hardcoded_counts(repo_root: Path, report: Report) -> None:
             if _include(md):
                 scanned.add(md.resolve())
 
-    # Root agent-instruction files. These are the documents agents are told to
-    # trust for copy-paste commands, so a stale count here propagates furthest.
+    # Additional root guides with copy-paste commands.
     # STATUS.md and TO-DO.md are deliberately excluded: they are dated
     # verification ledgers whose entries describe past runs by design, so every
     # line would need an opt-out annotation.
-    for name in ("CLAUDE.md", "START_HERE.md", "CONTRIBUTING.md", "MAINTAINERS.md"):
+    for name in ("START_HERE.md", "CONTRIBUTING.md", "MAINTAINERS.md"):
         md = repo_root / name
         if md.is_file() and _include(md):
             scanned.add(md.resolve())
@@ -272,7 +272,7 @@ def check_shared_template_truth_contract(repo_root: Path, report: Report) -> Non
             )
 
     for path in (
-        repo_root / "CLAUDE.md",
+        repo_root / "AGENTS.md",
         repo_root / "infrastructure" / "AGENTS.md",
         repo_root / "projects" / "AGENTS.md",
         repo_root / "projects" / "templates" / "AGENTS.md",

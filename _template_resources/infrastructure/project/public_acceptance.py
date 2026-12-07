@@ -62,7 +62,14 @@ def _probe_runtime(
             "command": [],
         }
     executable = interpreter.absolute()  # resolve() would discard a virtual environment's identity.
-    command = (str(executable), "-I", "-c", RUNTIME_PROBE_SCRIPT, json.dumps([*TEST_RUNNER_BASE_DEPS, "coverage"]))
+    command = (
+        str(executable),
+        "-I",
+        "-B",
+        "-c",
+        RUNTIME_PROBE_SCRIPT,
+        json.dumps([*TEST_RUNNER_BASE_DEPS, "coverage"]),
+    )
     task = ProjectTestTask(
         0, f"runtime-{runtime}", command, root, cell_environment(executable, directory, repo_root=root), 60, True
     )
@@ -357,7 +364,7 @@ def run_public_acceptance(
                         "blockers": [{"tool": "installed public provider", "reason": str(error)}],
                     }
             if cell_probe["status"] != "pass":
-                details = {
+                details: dict[str, Any] = {
                     "python_version": runtime,
                     "diagnostic": cell_probe.get("diagnostic", "selected tool unavailable"),
                     **{key: cell_probe[key] for key in ("execution_exit_code", "timed_out") if key in cell_probe},
