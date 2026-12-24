@@ -10,7 +10,7 @@
 - Stable concept DOI: [10.5281/zenodo.21086548](https://doi.org/10.5281/zenodo.21086548)
 - Latest deposited version DOI: [10.5281/zenodo.21086549](https://zenodo.org/records/21086549)
 - Additional declared locations: [github_pages](https://docxology.github.io/template_methods_paper/), [huggingface_hub](https://huggingface.co/datasets/ActiveInference/template_methods_paper), [ipfs_pinata](https://gateway.pinata.cloud/ipfs/Qmc9puHs6KiEnCraVgWUXVxcyAZyT7nt9EMXXLBhy2bAou), [netlify](https://6a444b88aa6e4e3c5d216e16--tranquil-kleicha-0c9203.netlify.app), [osf](https://osf.io/6d7nh/), [pypi](https://test.pypi.org/project/template-methods-paper/1.0.0/), [software_heritage](https://archive.softwareheritage.org/browse/origin/?origin_url=https://github.com/docxology/template_methods_paper)
-- Metadata source: [`manuscript/config.yaml`](manuscript/config.yaml); citation sidecars live at the project root.
+- Metadata source: [`docs/manuscript/config.yaml`](manuscript/config.yaml); citation sidecars live at the project root.
 
 Additional locations are config-declared publication evidence; the central index records whether external GitHub and Zenodo checks were refreshed.
 
@@ -18,7 +18,7 @@ Additional locations are config-declared publication evidence; the central index
 
 ## Refresh the publishing status
 
-Edit the canonical manuscript configuration. [manuscript/config.yaml](manuscript/config.yaml)
+Edit the canonical manuscript configuration. [docs/manuscript/config.yaml](manuscript/config.yaml)
 
 From the methods-paper checkout, prepare a sibling Template checkout for the
 status generator. This revision recognizes `docs/manuscript/config.yaml`.

@@ -56,6 +56,11 @@ def test_quantity_to_base_rejects_temperature():
         Quantity(37.0, "degC").to_base()
 
 
+def test_quantity_to_base_unknown_unit_raises_dimension_error():
+    with pytest.raises(DimensionError, match="unknown unit"):
+        Quantity(1.0, "furlongs").to_base()
+
+
 def test_check_compatible_same_dimension_passes():
     check_compatible(Quantity(1.0, "g"), Quantity(2.0, "kg"))  # no raise
 

@@ -76,7 +76,7 @@ plan = compile_method(method)  # tested src function
 
 ## Rule 4: "Show, Not Tell" Documentation
 
-Use explicit, verifiable references in `manuscript/` files.
+Use explicit, verifiable references in `docs/manuscript/` files.
 
 **GOOD**: `src/template_methods_paper/methods_dsl/compiler.py::topological_order()` schedules steps
 with Kahn's algorithm, breaking ties by ascending `step_id`.
@@ -99,7 +99,7 @@ hardcoded hash string literal.
 
 - **[`style_guide.md`](style_guide.md)** governs `src/template_methods_paper/methods_dsl/*.py`,
   `tests/`, and `scripts/`.
-- **[`syntax_guide.md`](syntax_guide.md)** governs `manuscript/*.md`.
+- **[`syntax_guide.md`](syntax_guide.md)** governs `docs/manuscript/*.md`.
 
 Do not apply code-style rules to manuscript prose or vice versa.
 
@@ -114,7 +114,7 @@ run. To change what a generated file contains, change the **generator**:
   `output/reports/gate_report.json`, `output/reports/trust_chain_report.json`,
   or `output/figures/step_counts.png` → modify `src/template_methods_paper/methods_dsl/` and/or
   `scripts/methods_analysis.py`, then re-run the script.
-- To change the rendered PDF → modify the `manuscript/*.md` source, then
+- To change the rendered PDF → modify the `docs/manuscript/*.md` source, then
   re-render via `scripts/z_generate_manuscript_variables.py` and
   `scripts/pipeline/stage_03_render.py`.
 

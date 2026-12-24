@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-for _path in (PROJECT_ROOT, PROJECT_ROOT / "src", PROJECT_ROOT.parents[2]):
+for _path in (PROJECT_ROOT, PROJECT_ROOT / "src", PROJECT_ROOT / "_template_resources"):
     path_text = str(_path)
     if path_text not in sys.path:
         sys.path.insert(0, path_text)
@@ -22,7 +22,7 @@ logger = get_logger(__name__)
 
 
 def run_api_doc_generation(project_root: Path) -> Path | None:
-    """Generate a glossary-style API index for ``src/methods_dsl``."""
+    """Generate a glossary-style API index for ``src/template_methods_paper/methods_dsl``."""
     output_dir = project_root / "output" / "docs"
     output_dir.mkdir(parents=True, exist_ok=True)
 

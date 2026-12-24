@@ -71,10 +71,10 @@ uv run python scripts/pipeline/stage_04_validate.py --project templates/template
 
 ## Configuration
 
-`manuscript/config.yaml` is the configuration source of truth (paper
+`docs/manuscript/config.yaml` is the configuration source of truth (paper
 metadata, publication block, and the `dsl` block documenting the example
 methods and staged gates); copy
-[`manuscript/config.yaml.example`](manuscript/config.yaml.example) to start a
+[`docs/manuscript/config.yaml.example`](docs/manuscript/config.yaml.example) to start a
 new project. The controlled vocabulary itself is declared in code
 (`src/template_methods_paper/methods_dsl/vocabulary.py`, `units.py`), not configuration. No absolute
 paths are hardcoded anywhere.
@@ -114,7 +114,7 @@ graph TD
     SC[scripts/methods_analysis.py] --> M
     SC --> OUT[output/data + output/figures + output/reports]
     MV[scripts/z_generate_manuscript_variables.py] --> OUT
-    MV --> MAN[manuscript/*.md TOKEN substitution]
+    MV --> MAN[docs/manuscript/*.md TOKEN substitution]
 ```
 
 ## Publication and rendering
@@ -154,13 +154,13 @@ Publishing surface — 20 platforms, 0 published for the intended release:
 
 _Keywords: methods paper, domain-specific language, controlled methods, deterministic compilation, staged validation, dimensional analysis._
 
-_Status legend: ✅ published (durable identifier recorded in `config.yaml`) · 🔵 reserved (identifier reserved but not yet registered by final publication) · 📚 historical reference (last published release; not intended-version publication evidence) · ⚪ available (adapter implemented and locally verifiable) · 🟡 planned. This block is generated. To update it, edit `manuscript/config.yaml`. From the `docxology/template` checkout, run `uv run python -m infrastructure.publishing.status_report --project "/path/to/project" --write`. Replace `/path/to/project` with the absolute path to the standalone checkout or a directory relative to Template, such as `projects/templates/<name>` for a bundled project._
+_Status legend: ✅ published (durable identifier recorded in `config.yaml`) · 🔵 reserved (identifier reserved but not yet registered by final publication) · 📚 historical reference (last published release; not intended-version publication evidence) · ⚪ available (adapter implemented and locally verifiable) · 🟡 planned. This block is generated. To update it, edit `docs/manuscript/config.yaml`. From the `docxology/template` checkout, run `uv run python -m infrastructure.publishing.status_report --project "/path/to/project" --write`. Replace `/path/to/project` with the absolute path to the standalone checkout or a directory relative to Template, such as `projects/templates/<name>` for a bundled project._
 <!-- PUBLISHING-STATUS:END -->
 
 
 - `src/template_methods_paper/methods_dsl/` is standalone except one sanctioned exception
   (`_logging.py`), declared in
-  [`manuscript/layer_contract.yaml`](manuscript/layer_contract.yaml) and
+  [`docs/manuscript/layer_contract.yaml`](docs/manuscript/layer_contract.yaml) and
   enforced by the `src_infrastructure_import` drift check.
 
 ## Research overlays
@@ -184,7 +184,7 @@ for the library API.
 
 - Forward backlog: [`TODO.md`](TODO.md).
 - Standalone fork guide: [`STANDALONE.md`](STANDALONE.md).
-- Copy-and-customize config: [`manuscript/config.yaml.example`](manuscript/config.yaml.example).
+- Copy-and-customize config: [`docs/manuscript/config.yaml.example`](docs/manuscript/config.yaml.example).
 - Project validation: `uv run pytest projects/templates/template_methods_paper/tests --cov=projects/templates/template_methods_paper/src --cov-fail-under=90`.
 - Repo drift validation (**monorepo checkout only**): `uv run python scripts/audit/check_template_drift.py --strict`.
 

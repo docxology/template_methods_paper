@@ -80,6 +80,7 @@ class PlanStep:
     kind: str
     target: str
     order: int
+    depends_on: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,14 @@ class Plan:
             "method_version": self.method_version,
             "target": self.target,
             "steps": [
-                {"step_id": s.step_id, "name": s.name, "kind": s.kind, "target": s.target, "order": s.order}
+                {
+                    "step_id": s.step_id,
+                    "name": s.name,
+                    "kind": s.kind,
+                    "target": s.target,
+                    "order": s.order,
+                    "depends_on": list(s.depends_on),
+                }
                 for s in self.steps
             ],
         }
@@ -117,6 +125,7 @@ def _compute_plan_hash(method_name: str, method_version: str, target: str, order
                 "kind": step.kind.value,
                 "target": step.target.value,
                 "order": order,
+                "depends_on": sorted(step.depends_on),
             }
             for order, step in enumerate(ordered_steps)
         ],
@@ -145,7 +154,14 @@ def compile_method(method: Method) -> Plan:
     ordered = topological_order(method)
     plan_hash = _compute_plan_hash(method.name, method.version, method.target.value, ordered)
     plan_steps = tuple(
-        PlanStep(step_id=step.step_id, name=step.name, kind=step.kind.value, target=step.target.value, order=order)
+        PlanStep(
+            step_id=step.step_id,
+            name=step.name,
+            kind=step.kind.value,
+            target=step.target.value,
+            order=order,
+            depends_on=tuple(sorted(step.depends_on)),
+        )
         for order, step in enumerate(ordered)
     )
     logger.info(
