@@ -30,7 +30,7 @@ a signal: move that code to `scripts/` and test the `src/` boundary directly.
 | `test_trust.py` | `ProvenanceTier`, hash-chain append/verify, tamper detection |
 | `test_examples_methods.py` | The two worked example methods pass every gate and compile |
 | `test_project_paths.py` | `project_output_dirs` and `resolve_project_root` path plumbing |
-| `test_manuscript_variables.py` | Every `{{TOKEN}}` referenced in `manuscript/*.md` is emitted |
+| `test_manuscript_variables.py` | Every `{{TOKEN}}` referenced in `docs/manuscript/*.md` is emitted |
 | `test_methods_analysis_script.py` | Thin script `run_methods_analysis()` writes real exports + reports + a figure to a temp root |
 
 Configuration: `projects/templates/template_methods_paper/pyproject.toml`

@@ -1,7 +1,7 @@
-"""Tests for src.manuscript_variables — {{TOKEN}} generation, no mocks.
+"""Tests for src/template_methods_paper/manuscript_variables — {{TOKEN}} generation, no mocks.
 
-Builds real config.yaml / output/data / output/reports fixtures under
-``tmp_path`` rather than mocking file I/O.
+Builds real ``docs/manuscript/config.yaml`` / output/data / output/reports
+fixtures under ``tmp_path`` rather than mocking file I/O.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _write_config(project_root) -> None:
-    manuscript_dir = project_root / "manuscript"
+    manuscript_dir = project_root / "docs" / "manuscript"
     manuscript_dir.mkdir(parents=True, exist_ok=True)
     config = {
         "paper": {"version": "1.0"},
@@ -114,6 +114,34 @@ def test_generate_variables_missing_config_uses_defaults(tmp_path):
     variables = generate_variables(tmp_path, require_analysis_outputs=False)
     assert variables["CONFIG_VERSION"] == "1.0"
     assert variables["CONFIG_FIRST_AUTHOR"] == "Unknown"
+
+
+def test_config_lookup_prefers_docs_manuscript_and_falls_back_to_legacy(tmp_path):
+    _write_config(tmp_path)
+    legacy_dir = tmp_path / "manuscript"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    (legacy_dir / "config.yaml").write_text(
+        yaml.safe_dump({"paper": {"version": "0.1"}, "authors": [{"name": "Legacy Author"}]}),
+        encoding="utf-8",
+    )
+
+    variables = generate_variables(tmp_path, require_analysis_outputs=False)
+    assert variables["CONFIG_VERSION"] == "1.0"
+    assert variables["CONFIG_FIRST_AUTHOR"] == "Test Author"
+
+    # A legacy-only layout still works for projects that have not migrated.
+    (tmp_path / "docs" / "manuscript" / "config.yaml").unlink()
+    legacy_variables = generate_variables(tmp_path, require_analysis_outputs=False)
+    assert legacy_variables["CONFIG_VERSION"] == "0.1"
+    assert legacy_variables["CONFIG_FIRST_AUTHOR"] == "Legacy Author"
+
+
+def test_generate_variables_reads_repository_manuscript_config():
+    variables = generate_variables(PROJECT_ROOT, require_analysis_outputs=False)
+    assert variables["CONFIG_VERSION"] == "2.0.0"
+    assert variables["CONFIG_FIRST_AUTHOR"] == "Daniel Ari Friedman"
+    assert "controlled methods" in variables["CONFIG_KEYWORDS"]
+    assert variables["CONFIG_HASH"] != "N/A"
 
 
 def test_claim_ledger_constants_match_live_source() -> None:

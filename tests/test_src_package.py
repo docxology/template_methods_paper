@@ -1,6 +1,6 @@
 """Tests for src/__init__.py — the top-level `from template_methods_paper import ...` re-export surface.
 
-src/methods_dsl/AGENTS.md's re-export rule: "Re-export the public surface
+src/template_methods_paper/methods_dsl/AGENTS.md's re-export rule: "Re-export the public surface
 from src/__init__.py so callers write `from template_methods_paper import compile_method`
 regardless of internal layout." Every other test in this suite imports
 directly from `src.methods_dsl.<module>`, so this file is the only place the

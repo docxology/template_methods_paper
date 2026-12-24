@@ -1,0 +1,19 @@
+# Package metadata for the vendored infrastructure SDK shipped inside this
+# standalone repository. The shared Template monorepo installs the same
+# `infrastructure` package from its own root pyproject.toml; keeping this
+# minimal project here lets a standalone checkout resolve the dependency
+# without an adjacent monorepo checkout or a PyPI release.
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "research-project-template"
+version = "5.3.0"
+description = "Vendored infrastructure SDK surface for the standalone methods-paper exemplar"
+requires-python = ">=3.14"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["infrastructure*"]

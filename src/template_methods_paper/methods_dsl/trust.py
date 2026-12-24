@@ -89,8 +89,8 @@ def demo_chain_report() -> dict[str, object]:
 
     Returns a JSON-serializable summary (``chain_length``, ``verified``) for
     ``scripts/methods_analysis.py`` to write to ``output/reports/`` and
-    ``src/manuscript_variables.py`` to read back as ``{{TRUST_CHAIN_*}}``
-    tokens.
+    ``src/template_methods_paper/manuscript_variables.py`` to read back as
+    ``{{TRUST_CHAIN_*}}`` tokens.
     """
     chain: tuple[StateRecord, ...] = ()
     chain = append_record(chain, "calibration_offset", "0.42", ProvenanceTier.DECLARED)

@@ -92,7 +92,7 @@ testing:
   max_project_test_failures: 0
 
 # DSL parameters — declare your own worked example methods and staged-gate
-# names; the DSL's controlled vocabulary itself stays in src/methods_dsl/,
+# names; the DSL's controlled vocabulary itself stays in src/template_methods_paper/methods_dsl/,
 # never in this file.
 project_config:
   dsl:

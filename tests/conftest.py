@@ -7,15 +7,15 @@ import sys
 # via infrastructure rendering helpers invoked from scripts/).
 os.environ.setdefault("MPLBACKEND", "Agg")
 
-# Add src/ AND the repo root to path so the documented per-project pytest command
-# works from a clean environment. The project pyproject's `pythonpath` is
-# project-relative and omits the repo root, so without this the suite cannot import
-# `infrastructure` (tests collect-error). The project lives at
-# projects/templates/<name>/, so the repo root is three levels above ROOT.
+# Add src/ AND the in-repo vendored infrastructure to path so the documented
+# per-project pytest command works from a clean standalone checkout. The
+# standalone repo ships the shared `infrastructure` SDK under
+# `_template_resources/`; the installed editable dependency normally provides
+# it, and this path fallback keeps plain `pytest` working without an install.
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC = os.path.join(ROOT, "src")
-REPO_ROOT = os.path.abspath(os.path.join(ROOT, "..", "..", ".."))
-for _path in (REPO_ROOT, SRC):
+VENDORED_INFRA = os.path.join(ROOT, "_template_resources")
+for _path in (VENDORED_INFRA, SRC):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 

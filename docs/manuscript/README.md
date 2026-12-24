@@ -8,7 +8,7 @@ numeric claim is a `{{TOKEN}}` traceable to a tested function in
 
 ## Manuscript Structure
 
-The `manuscript/` directory contains the raw markdown the renderer
+The `docs/manuscript/` directory contains the raw markdown the renderer
 (`infrastructure/rendering/pdf_renderer.py`) transforms into the final PDF:
 
 - `00_abstract.md`: Abstract — the DSL's design and the headline numbers.
@@ -30,7 +30,7 @@ graph TD
     Script["scripts/methods_analysis.py"]:::project
     Lib["src/template_methods_paper/methods_dsl/*"]:::project
     GMV["scripts/z_generate_manuscript_variables.py"]:::project
-    Manuscript["manuscript/*.md"]:::project
+    Manuscript["docs/manuscript/*.md"]:::project
     Rendering["infrastructure.rendering"]:::infra
 
     Script -->|calls| Lib

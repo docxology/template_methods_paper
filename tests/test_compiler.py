@@ -65,3 +65,41 @@ def test_plan_to_canonical_dict_matches_hash_inputs(linear_method):
     assert canonical["method_name"] == "LinearDemo"
     assert len(canonical["steps"]) == 3
     assert canonical["steps"][0]["order"] == 0
+    # Dependencies are retained so the exported JSON stays the exact hash input.
+    assert canonical["steps"][1]["depends_on"] == [1]
+    assert plan.steps[1].depends_on == (1,)
+
+
+def test_plan_hash_includes_step_dependencies():
+    """Two DAGs with the same scheduled order but different edges must not collide."""
+    from template_methods_paper.methods_dsl.model import Method, Step
+    from template_methods_paper.methods_dsl.vocabulary import StepKind, Target
+
+    def method(third_depends_on: int) -> Method:
+        return Method(
+            name="DependencySensitive",
+            version="1.0",
+            target=Target.HUMAN,
+            steps=(
+                Step(step_id=1, name="A", kind=StepKind.ADD, target=Target.HUMAN),
+                Step(step_id=2, name="B", kind=StepKind.MIX, target=Target.HUMAN),
+                Step(step_id=3, name="C", kind=StepKind.VALIDATE, target=Target.HUMAN, depends_on=(third_depends_on,)),
+            ),
+        )
+
+    plan_a = compile_method(method(1))
+    plan_b = compile_method(method(2))
+    assert [s.step_id for s in plan_a.steps] == [s.step_id for s in plan_b.steps]
+    assert plan_a.plan_hash != plan_b.plan_hash
+
+
+def test_plan_json_reencodes_to_plan_hash(linear_method):
+    """The canonical JSON export must reproduce the plan hash it documents."""
+    import hashlib
+    import json
+
+    from template_methods_paper.methods_dsl.export import to_json
+
+    plan = compile_method(linear_method)
+    reencoded = json.dumps(json.loads(to_json(plan)), sort_keys=True, separators=(",", ":"))
+    assert hashlib.sha256(reencoded.encode("utf-8")).hexdigest() == plan.plan_hash

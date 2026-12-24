@@ -47,7 +47,7 @@ The full inventory lives in [`AGENTS.md`](AGENTS.md); the short version:
 
 | Class | Examples | Action |
 |---|---|---|
-| REQUIRED — pipeline gate | `src/template_methods_paper/methods_dsl/*.py`, `src/template_methods_paper/__init__.py`, all `tests/test_*.py`, `pyproject.toml`, `manuscript/config.yaml`, `manuscript/*.md`, `manuscript/references.bib`, `manuscript/preamble.md` | Keep them; the 90% coverage gate + LaTeX render depend on them |
+| REQUIRED — pipeline gate | `src/template_methods_paper/methods_dsl/*.py`, `src/template_methods_paper/__init__.py`, all `tests/test_*.py`, `pyproject.toml`, `docs/manuscript/config.yaml`, `docs/manuscript/*.md`, `docs/manuscript/references.bib`, `docs/manuscript/preamble.md` | Keep them; the 90% coverage gate + LaTeX render depend on them |
 | REQUIRED — orchestration | `scripts/methods_analysis.py`, `scripts/z_generate_manuscript_variables.py` | The analysis entry point and the token-injection step this template demonstrates |
 | AESTHETIC | `docs/*.md`, `*/STYLE.md`, `*/PATTERNS.md`, `*/CONVENTIONS.md`, `*/AGENTS.md`, `*/README.md` | Drift detected only by `scripts/audit/check_template_drift.py`; update them when code changes |
 
@@ -65,7 +65,7 @@ Replace or extend `src/template_methods_paper/methods_dsl/examples_methods.py` w
 Add a `StepKind` to `vocabulary.py` or a `Dimension`/unit to `units.py` only
 if your domain genuinely needs one the existing controlled vocabulary
 cannot express — a controlled vocabulary generalizes by restraint, not by
-expansion (see `manuscript/04_conclusion.md`'s key insights).
+expansion (see `docs/manuscript/04_conclusion.md`'s key insights).
 
 ### 3. Update the test suite
 

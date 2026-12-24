@@ -1,4 +1,4 @@
-# `template_methods_paper/src/methods_dsl/`
+# `src/template_methods_paper/methods_dsl/`
 
 Tested controlled-method specification library for the methods-paper exemplar.
 

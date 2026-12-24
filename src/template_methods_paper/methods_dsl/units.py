@@ -113,9 +113,11 @@ class Quantity:
         """Convert *value* to the dimension's base unit (mass→g, volume→L, time→s).
 
         Raises:
-            DimensionError: For temperature, which has no shared base unit
-                in this DSL (degC and K are tracked but never auto-converted).
+            DimensionError: For an unknown unit, or for temperature, which has
+                no shared base unit in this DSL (degC and K are tracked but
+                never auto-converted).
         """
+        dimension_of(self.unit)
         if self.unit in _TEMPERATURE_UNITS:
             raise DimensionError(f"temperature unit {self.unit!r} has no shared base — compare degC to degC only")
         _, factor = _UNIT_TABLE[self.unit]
