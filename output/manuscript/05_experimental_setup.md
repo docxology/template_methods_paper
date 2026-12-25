@@ -10,13 +10,13 @@ and the compiler — never re-declared per method:
 
 | Module | Declares | Cardinality |
 |---|---|---|
-| `src/methods_dsl/vocabulary.py` | `StepKind`, `Target`, `target_accepts` | 9 step kinds, 3 targets |
-| `src/methods_dsl/units.py` | `Dimension`, `Quantity`, the unit table | 18 controlled units across 8 dimensions |
-| `src/methods_dsl/validation.py` | The four staged gates | 4 gates, fixed order |
+| `src/template_methods_paper/methods_dsl/vocabulary.py` | `StepKind`, `Target`, `target_accepts` | 9 step kinds, 3 targets |
+| `src/template_methods_paper/methods_dsl/units.py` | `Dimension`, `Quantity`, the unit table | 18 controlled units across 8 dimensions |
+| `src/template_methods_paper/methods_dsl/validation.py` | The four staged gates | 4 gates, fixed order |
 
 ## Worked examples
 
-`all_example_methods()` (`src/methods_dsl/examples_methods.py`) returns
+`all_example_methods()` (`src/template_methods_paper/methods_dsl/examples_methods.py`) returns
 2 methods:
 
 | Method | Domain | Target | Notable structure |
@@ -47,11 +47,11 @@ evaluations a method's steps satisfy.
 
 ## Computational environment
 
-- **Language**: Python 3.12.13 on Darwin arm64 (see root
+- **Language**: Python 3.14.10 on Darwin arm64 (see root
   `pyproject.toml` for the supported version range).
 - **Core dependencies**: `pyyaml`, `matplotlib` (declared in
   `domain_profile.yaml::required_packages`); the DSL library itself
-  (`src/methods_dsl/`) has zero third-party dependencies beyond the
+  (`src/template_methods_paper/methods_dsl/`) has zero third-party dependencies beyond the
   standard library, with one declared `infrastructure` logging exception
   (`_logging.py`).
 - **Headless plotting**: the analysis script sets `MPLBACKEND=Agg` before
@@ -65,15 +65,15 @@ The typical analysis order is:
    gates, exports worklist/CSV/Mermaid/JSON per method, demonstrates the
    provenance hash-chain, and writes `output/figures/step_counts.png`,
    printing each output path for manifest collection.
-2. `scripts/z_generate_manuscript_variables.py` — reads `manuscript/config.yaml`
+2. `scripts/z_generate_manuscript_variables.py` — reads `docs/manuscript/config.yaml`
    and the analysis outputs, then resolves every generated variable in
-   `manuscript/*.md`.
+   `docs/manuscript/*.md`.
 3. PDF rendering reads the resolved manuscript tree so figure paths and
    prose match the analysis that just completed.
 
 ## Relation to results
 
-| Result ([@sec:results]) | Producing function (`src/methods_dsl/`) | Primary inputs |
+| Result ([@sec:results]) | Producing function (`src/template_methods_paper/methods_dsl/`) | Primary inputs |
 |---|---|---|
 | Compiled-plan summary | `compile_method()` | `all_example_methods()` |
 | Step-count figure | `len(plan.steps)` per method | `output/data/compiled_plans.json` |

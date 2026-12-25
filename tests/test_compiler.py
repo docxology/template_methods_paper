@@ -54,7 +54,46 @@ def test_compile_method_is_deterministic(linear_method):
     assert len(hashes) == 1
 
 
-def test_compile_method_hash_changes_with_step_order_change(linear_method, diamond_method):
+def test_plan_hash_includes_method_parameters_and_resources(linear_method):
+    """Distinct method parameters or resources must not collide on identity."""
+    from dataclasses import replace
+
+    from template_methods_paper.methods_dsl.model import Parameter, Resource
+    from template_methods_paper.methods_dsl.units import Quantity
+
+    baseline = compile_method(linear_method)
+    different_parameter = compile_method(
+        replace(
+            linear_method,
+            parameters=(Parameter("final_volume", Quantity(1.0, "mL"), "Target volume"),),
+        )
+    )
+    different_resource = compile_method(
+        replace(
+            linear_method,
+            resources=(Resource("Flask", kind="container", capacity=Quantity(2.0, "L")),),
+        )
+    )
+
+    assert baseline.plan_hash != different_parameter.plan_hash
+    assert baseline.plan_hash != different_resource.plan_hash
+    assert different_parameter.to_canonical_dict()["parameters"] == [
+        {
+            "name": "final_volume",
+            "quantity": {"value": 1.0, "unit": "mL"},
+            "description": "Target volume",
+        }
+    ]
+    assert different_resource.to_canonical_dict()["resources"] == [
+        {
+            "name": "Flask",
+            "kind": "container",
+            "capacity": {"value": 2.0, "unit": "L"},
+        }
+    ]
+
+
+def test_plan_hash_changes_with_step_order_change(linear_method, diamond_method):
     """Different methods must not collide (negative control for the hash itself)."""
     assert compile_method(linear_method).plan_hash != compile_method(diamond_method).plan_hash
 
@@ -96,10 +135,8 @@ def test_plan_hash_includes_step_dependencies():
 def test_plan_json_reencodes_to_plan_hash(linear_method):
     """The canonical JSON export must reproduce the plan hash it documents."""
     import hashlib
-    import json
 
     from template_methods_paper.methods_dsl.export import to_json
 
     plan = compile_method(linear_method)
-    reencoded = json.dumps(json.loads(to_json(plan)), sort_keys=True, separators=(",", ":"))
-    assert hashlib.sha256(reencoded.encode("utf-8")).hexdigest() == plan.plan_hash
+    assert hashlib.sha256(to_json(plan).encode("utf-8")).hexdigest() == plan.plan_hash

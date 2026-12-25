@@ -8,11 +8,46 @@ import sys
 from pathlib import Path
 
 _SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "methods_analysis.py"
+_PROJECT_ROOT = _SCRIPT_PATH.parent.parent
 _spec = importlib.util.spec_from_file_location("methods_analysis_script", _SCRIPT_PATH)
 assert _spec is not None and _spec.loader is not None
 methods_analysis_script = importlib.util.module_from_spec(_spec)
 sys.modules.setdefault("methods_analysis_script", methods_analysis_script)
 _spec.loader.exec_module(methods_analysis_script)
+
+
+def test_committed_analysis_outputs_match_fresh_run(tmp_path):
+    """Negative control for committed-output drift: regenerate and compare."""
+    methods_analysis_script.run_methods_analysis(tmp_path)
+    generated_root = tmp_path / "output"
+    committed_root = _PROJECT_ROOT / "output"
+    relative_paths = [
+        "data/compiled_plans.json",
+        "data/pbspreparation_worklist.md",
+        "data/pbspreparation_plan.csv",
+        "data/pbspreparation_graph.mmd",
+        "data/pbspreparation_plan.json",
+        "data/sensorcalibrationsweep_worklist.md",
+        "data/sensorcalibrationsweep_plan.csv",
+        "data/sensorcalibrationsweep_graph.mmd",
+        "data/sensorcalibrationsweep_plan.json",
+        "reports/gate_report.json",
+        "reports/trust_chain_report.json",
+        "figures/figure_registry.json",
+    ]
+    for relative in relative_paths:
+        committed = committed_root / relative
+        generated = generated_root / relative
+        assert committed.is_file(), f"missing committed output: {relative}"
+        assert committed.read_text(encoding="utf-8") == generated.read_text(encoding="utf-8"), (
+            f"committed output drifted from source: {relative}"
+        )
+
+    for plan_path in sorted((committed_root / "data").glob("*_plan.json")):
+        payload = json.loads(plan_path.read_text(encoding="utf-8"))
+        assert "parameters" in payload
+        assert payload["resources"]
+        assert all("depends_on" in step for step in payload["steps"])
 
 
 def test_run_methods_analysis_writes_expected_artifacts(tmp_path):
@@ -69,7 +104,7 @@ def test_run_methods_analysis_registry_binds_real_figure(tmp_path):
             "metadata": {
                 "alt_text": (
                     "Two vertical bars compare the compiled step counts for PBS preparation "
-                    "and sensor calibration; the sensor-calibration plan contains the taller bar."
+                    "and sensor calibration; the PBS-preparation plan contains the taller bar (5 vs 4 steps)."
                 )
             },
         }

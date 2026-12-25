@@ -49,6 +49,17 @@ uv run python scripts/pipeline/stage_04_validate.py --project templates/template
 uv run python scripts/pipeline/stage_05_copy.py --project templates/template_methods_paper
 ```
 
+### Standalone wheel install
+
+The built wheel vendors the `infrastructure` SDK and has no unpublished
+runtime dependency, so it installs in a clean environment:
+
+```bash
+uv build
+uv venv /tmp/template-methods-paper-venv
+uv pip install --python /tmp/template-methods-paper-venv/bin/python dist/template_methods_paper-*.whl
+```
+
 ## Tests, outputs, and validation
 
 **Test/coverage gate (authoritative per-project command).** Exit code 0 alone

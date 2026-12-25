@@ -57,22 +57,44 @@ def test_write_csv_writes_file(linear_method, tmp_path):
     assert path.read_text(encoding="utf-8").splitlines()[0] == "order,step_id,name,kind,target"
 
 
-def test_to_mermaid_contains_every_node_and_sequential_edges(diamond_method):
+def test_to_mermaid_contains_actual_dependency_edges(diamond_method):
     plan = compile_method(diamond_method)
     text = to_mermaid(plan)
     assert text.startswith("flowchart TD")
     for step in plan.steps:
         assert f"S{step.step_id}[" in text
-    # 4 steps -> 3 sequential edges in scheduled order
-    assert text.count("-->") == 3
+    assert "    S1 --> S2" in text
+    assert "    S1 --> S3" in text
+    assert "    S2 --> S4" in text
+    assert "    S3 --> S4" in text
+    assert "    S2 --> S3" not in text
+    assert text.count("-->") == 4
+
+
+def test_to_mermaid_omits_edges_between_independent_steps():
+    from template_methods_paper.methods_dsl.model import Method, Step
+    from template_methods_paper.methods_dsl.vocabulary import StepKind, Target
+
+    method = Method(
+        name="Independent",
+        version="1.0",
+        target=Target.HUMAN,
+        steps=(
+            Step(step_id=1, name="First", kind=StepKind.ADD, target=Target.HUMAN),
+            Step(step_id=2, name="Second", kind=StepKind.MIX, target=Target.HUMAN),
+        ),
+    )
+    text = to_mermaid(compile_method(method))
+    assert "S1[" in text
+    assert "S2[" in text
+    assert "-->" not in text
 
 
 def test_to_json_round_trips_and_matches_plan_hash_input(linear_method):
     plan = compile_method(linear_method)
     payload = json.loads(to_json(plan))
     assert payload == plan.to_canonical_dict()
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    assert hashlib.sha256(canonical.encode("utf-8")).hexdigest() == plan.plan_hash
+    assert hashlib.sha256(to_json(plan).encode("utf-8")).hexdigest() == plan.plan_hash
 
 
 def test_export_receipt_pins_exact_schema_and_surface(linear_method):
@@ -92,6 +114,27 @@ def test_write_json_writes_file(linear_method, tmp_path):
     path = write_json(plan, tmp_path / "out" / "plan.json")
     assert path.exists()
     assert json.loads(path.read_text(encoding="utf-8")) == plan.to_canonical_dict()
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == plan.plan_hash
+
+
+def test_write_all_exports_sanitizes_unsafe_method_names(tmp_path):
+    from template_methods_paper.methods_dsl.model import Method, Step
+    from template_methods_paper.methods_dsl.vocabulary import StepKind, Target
+
+    method = Method(
+        name="../../escape with spaces\\and..dots",
+        version="1.0",
+        target=Target.HUMAN,
+        steps=(Step(step_id=1, name="Go", kind=StepKind.ADD, target=Target.HUMAN),),
+    )
+    plan = compile_method(method)
+    data_dir = tmp_path / "data"
+    paths = write_all_exports(plan, data_dir)
+
+    assert len(paths) == 4
+    assert all(path.exists() for path in paths)
+    assert all(path.resolve().is_relative_to(data_dir.resolve()) for path in paths)
+    assert all(path.parent == data_dir for path in paths)
 
 
 def test_write_all_exports_writes_four_files_in_order(linear_method, tmp_path):

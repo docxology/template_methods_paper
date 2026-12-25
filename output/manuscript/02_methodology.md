@@ -1,10 +1,10 @@
 # Methodology {#sec:methodology}
 
 The DSL is implemented as eight cooperating modules under
-`src/methods_dsl/`, each corresponding to one stage of a BPL-inspired
+`src/template_methods_paper/methods_dsl/`, each corresponding to one stage of a BPL-inspired
 pipeline [@bpl2026]. This section walks the pipeline stage by stage,
 naming the function or class that implements each design decision so every
-claim below is directly checkable against `src/methods_dsl/`.
+claim below is directly checkable against `src/template_methods_paper/methods_dsl/`.
 
 ## Controlled vocabulary (`vocabulary.py`)
 
@@ -86,10 +86,13 @@ guarantee dict/set iteration order is stable for this purpose, so the
 tie-break is explicit, not incidental. The scheduled steps are then encoded
 as a canonical, sort-keys JSON payload and hashed with SHA-256
 (`_compute_plan_hash`) into `Plan.plan_hash`. Because the hash is computed
-purely from `method_name`, `method_version`, `target`, and each step's
-`step_id`/`name`/`kind`/`target`/scheduled `order` — never from a wall-clock
-timestamp or a UUID — recompiling the same `Method` object always produces
-the same `plan_hash`, which [@sec:results] verifies live rather than asserts.
+purely from `method_name`, `method_version`, `target`, the method's
+canonicalized `parameters` (name, quantity value/unit, description) and
+`resources` (name, kind, capacity), and each step's
+`step_id`/`name`/`kind`/`target`/scheduled `order`/sorted `depends_on` —
+never from a wall-clock timestamp or a UUID — recompiling the same `Method`
+object always produces the same `plan_hash`, which [@sec:results] verifies
+live rather than asserts.
 
 ## Export (`export.py`)
 
@@ -97,9 +100,10 @@ A compiled `Plan` renders to four formats, mirroring BPL's "CSV/XLSX
 worklists, workflow graphs" export surface at a scope appropriate for a
 template exemplar: `to_worklist_markdown` (a numbered, human-readable
 worklist), `to_csv_rows`/`write_csv` (machine-readable rows), `to_mermaid`
-(a `flowchart TD` showing scheduled order), and `to_json`/`write_json` (the
-exact canonical JSON the plan hash was computed over, so a reader can
-independently verify `Plan.plan_hash` by re-hashing the exported file).
+(a `flowchart TD` with one edge per declared `depends_on` relationship), and
+`to_json`/`write_json` (the exact canonical JSON payload the plan hash was
+computed over, so a reader can independently verify `Plan.plan_hash` by
+hashing the exported file bytes).
 
 ## Provenance (`trust.py`)
 
@@ -133,7 +137,7 @@ build.
    `plan_hash` equality live, rather than asserting against a hardcoded hash
    literal — a literal would silently stop testing the moment the
    compiler's hash input changed.
-4. **Coverage gate**: CI enforces a ≥90% statement-coverage gate on
-   `projects/templates/template_methods_paper/src/`; the live figure is
-   tracked in
-   [`docs/_generated/COUNTS.md`](../../../../docs/_generated/COUNTS.md).
+4. **Coverage gate**: CI enforces a ≥90% statement-coverage gate on `src/`
+   (configured by `[tool.coverage.report].fail_under` in `pyproject.toml`).
+   Falling below that floor fails the gate outright (`--cov-fail-under`
+   enforces it).
