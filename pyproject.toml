@@ -20,7 +20,6 @@ classifiers = [
     "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
-    "research-project-template==5.3.0",
     "matplotlib>=3.7.0",
     # 13.0.0 is the first Pillow release with no open advisory: 12.3.0 carries 130 critical and 598 high alerts in this repository. Do not lower this floor.
     "pillow>=13.0.0",
@@ -80,11 +79,13 @@ exclude_lines = [
 [tool.uv]
 # Inherits workspace settings from root pyproject.toml
 
-# Compatibility contract for this independent exemplar release. The
-# `infrastructure` package is vendored under `_template_resources/` so a
-# standalone checkout resolves the SDK locally with no monorepo dependency.
-[tool.uv.sources]
-research-project-template = {path = "_template_resources", editable = true}
+# The `infrastructure` package is vendored under `_template_resources/` and
+# packaged into the wheel so a standalone build has no unpublished runtime
+# dependency. Standalone checkouts also add `_template_resources/` to
+# `sys.path` in scripts and tests when running directly from source.
+[tool.setuptools.packages.find]
+where = ["src", "_template_resources"]
+include = ["template_methods_paper*", "infrastructure*"]
 
 [tool.template]
 platform_version = "5.3.0"

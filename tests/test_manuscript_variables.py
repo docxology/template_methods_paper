@@ -6,7 +6,9 @@ fixtures under ``tmp_path`` rather than mocking file I/O.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -142,6 +144,38 @@ def test_generate_variables_reads_repository_manuscript_config():
     assert variables["CONFIG_FIRST_AUTHOR"] == "Daniel Ari Friedman"
     assert "controlled methods" in variables["CONFIG_KEYWORDS"]
     assert variables["CONFIG_HASH"] != "N/A"
+
+
+def test_committed_manuscript_variables_match_current_config_and_plans():
+    config_path = PROJECT_ROOT / "docs" / "manuscript" / "config.yaml"
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    committed = json.loads((PROJECT_ROOT / "output" / "data" / "manuscript_variables.json").read_text(encoding="utf-8"))
+    plans = json.loads((PROJECT_ROOT / "output" / "data" / "compiled_plans.json").read_text(encoding="utf-8"))
+    by_name = {plan["method_name"]: plan for plan in plans}
+
+    assert committed["CONFIG_VERSION"] == config["paper"]["version"]
+    assert committed["CONFIG_HASH"] == hashlib.sha256(config_path.read_bytes()).hexdigest()[:CONFIG_HASH_LENGTH]
+    assert committed["PBS_PLAN_HASH"] == by_name["PBSPreparation"]["plan_hash"][:PLAN_HASH_TRUNCATION]
+    assert committed["CALIBRATION_PLAN_HASH"] == by_name["SensorCalibrationSweep"]["plan_hash"][:PLAN_HASH_TRUNCATION]
+
+
+def test_committed_resolved_manuscript_matches_committed_variables(tmp_path):
+    from infrastructure.rendering.manuscript_injection import write_resolved_manuscript_tree
+
+    shutil.copytree(PROJECT_ROOT / "docs" / "manuscript", tmp_path / "docs" / "manuscript")
+    variables = json.loads((PROJECT_ROOT / "output" / "data" / "manuscript_variables.json").read_text(encoding="utf-8"))
+    write_resolved_manuscript_tree(tmp_path, variables)
+
+    committed_dir = PROJECT_ROOT / "output" / "manuscript"
+    generated_dir = tmp_path / "output" / "manuscript"
+    for committed in sorted(committed_dir.iterdir()):
+        if committed.suffix not in {".md", ".yaml", ".bib"}:
+            continue
+        generated = generated_dir / committed.name
+        assert generated.is_file(), f"fresh hydration produced no {committed.name}"
+        assert generated.read_text(encoding="utf-8") == committed.read_text(encoding="utf-8"), (
+            f"committed manuscript copy drifted from variables: {committed.name}"
+        )
 
 
 def test_claim_ledger_constants_match_live_source() -> None:

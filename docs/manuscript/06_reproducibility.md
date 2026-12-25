@@ -53,8 +53,9 @@ source of truth.
 
 - `compile_method()` is deterministic by construction: the plan hash is
   computed from a canonical, sort-keys JSON payload over `method_name`,
-  `method_version`, `target`, and each scheduled step's identifying fields —
-  never from a wall-clock timestamp or a UUID.
+  `method_version`, `target`, the method's canonicalized `parameters` and
+  `resources`, and each scheduled step's identifying fields and sorted
+  `depends_on` edges — never from a wall-clock timestamp or a UUID.
 - `topological_order()` breaks scheduling ties by ascending `step_id`, so
   the same `Method` object always yields the same step order across
   processes and platforms.

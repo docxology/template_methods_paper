@@ -74,6 +74,14 @@ From the prepared copied project root:
 .venv/bin/python scripts/methods_analysis.py
 ```
 
+Build and install the self-contained wheel in a fresh environment:
+
+```bash
+uv build
+uv venv /tmp/template-methods-paper-venv
+uv pip install --python /tmp/template-methods-paper-venv/bin/python dist/template_methods_paper-*.whl
+```
+
 Repository pipeline/audit commands are monorepo entry points, not files supplied
 by an installed SDK wheel or an independent export.
 

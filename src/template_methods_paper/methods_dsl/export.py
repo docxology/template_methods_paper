@@ -3,12 +3,14 @@
 Mirrors BPL's export surface ("CSV/XLSX worklists, workflow graphs
 (Mermaid/JSON/ReactFlow)") at a scope appropriate for a template exemplar:
 CSV and Mermaid text, plus the canonical JSON the plan hash is computed over
-(so a reader can independently verify :data:`Plan.plan_hash`).
+(so a reader can independently verify :data:`Plan.plan_hash` by hashing the
+exported file bytes).
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from .compiler import Plan
@@ -42,20 +44,21 @@ def write_csv(plan: Plan, path: Path) -> Path:
 
 
 def to_mermaid(plan: Plan) -> str:
-    """Render *plan* as a Mermaid ``flowchart TD`` showing scheduled order."""
+    """Render *plan* as a Mermaid ``flowchart TD`` with its declared dependency edges."""
     lines = ["flowchart TD"]
     for step in plan.steps:
         node_id = f"S{step.step_id}"
         label = step.name.replace('"', "'")
         lines.append(f'    {node_id}["{step.order + 1}. {label}"]')
-    for earlier, later in zip(plan.steps, plan.steps[1:]):
-        lines.append(f"    S{earlier.step_id} --> S{later.step_id}")
+    for step in plan.steps:
+        for dependency in step.depends_on:
+            lines.append(f"    S{dependency} --> S{step.step_id}")
     return "\n".join(lines) + "\n"
 
 
 def to_json(plan: Plan) -> str:
-    """Return the canonical JSON encoding :data:`Plan.plan_hash` was computed over."""
-    return json.dumps(plan.to_canonical_dict(), sort_keys=True, indent=2) + "\n"
+    """Return the exact canonical JSON payload :data:`Plan.plan_hash` hashes."""
+    return json.dumps(plan.to_canonical_dict(), sort_keys=True, separators=(",", ":"))
 
 
 def export_receipt(plan: Plan) -> dict[str, object]:
@@ -90,14 +93,20 @@ def write_json_report(payload: dict[str, object] | list[dict[str, object]], path
     return path
 
 
+def _safe_slug(name: str) -> str:
+    """Normalize a method name into a single path-safe filename component."""
+    slug = re.sub(r"[^a-z0-9_-]+", "_", name.lower()).strip("_")
+    return slug or "method"
+
+
 def write_all_exports(plan: Plan, data_dir: Path) -> list[Path]:
     """Write worklist markdown, CSV, Mermaid, and canonical JSON for *plan* under *data_dir*.
 
-    The four filenames are derived from ``plan.method_name.lower()``. Returns
-    the four written paths in worklist/CSV/Mermaid/JSON order — the single
-    call orchestration scripts use instead of writing each format inline.
+    The four filenames are derived from a path-safe slug of ``plan.method_name``.
+    Returns the four written paths in worklist/CSV/Mermaid/JSON order — the
+    single call orchestration scripts use instead of writing each format inline.
     """
-    slug = plan.method_name.lower()
+    slug = _safe_slug(plan.method_name)
     data_dir.mkdir(parents=True, exist_ok=True)
     worklist_path = data_dir / f"{slug}_worklist.md"
     worklist_path.write_text(to_worklist_markdown(plan), encoding="utf-8")

@@ -17,7 +17,8 @@ import json
 from dataclasses import dataclass
 
 from ._logging import get_logger
-from .model import Method, Step
+from .model import Method, Parameter, Resource, Step
+from .units import Quantity
 from .validation import GateResult, run_all_gates
 
 logger = get_logger(__name__)
@@ -92,44 +93,80 @@ class Plan:
     target: str
     steps: tuple[PlanStep, ...]
     plan_hash: str
+    parameters: tuple[Parameter, ...] = ()
+    resources: tuple[Resource, ...] = ()
 
     def to_canonical_dict(self) -> dict[str, object]:
         """Canonical (sorted-key, hash-input-equivalent) dict representation."""
-        return {
-            "method_name": self.method_name,
-            "method_version": self.method_version,
-            "target": self.target,
-            "steps": [
-                {
-                    "step_id": s.step_id,
-                    "name": s.name,
-                    "kind": s.kind,
-                    "target": s.target,
-                    "order": s.order,
-                    "depends_on": list(s.depends_on),
-                }
-                for s in self.steps
-            ],
-        }
+        return _canonical_payload(
+            self.method_name,
+            self.method_version,
+            self.target,
+            self.steps,
+            self.parameters,
+            self.resources,
+        )
 
 
-def _compute_plan_hash(method_name: str, method_version: str, target: str, ordered_steps: tuple[Step, ...]) -> str:
-    payload = {
+def _quantity_payload(quantity: Quantity | None) -> dict[str, object] | None:
+    if quantity is None:
+        return None
+    return {"value": quantity.value, "unit": quantity.unit}
+
+
+def _parameter_payload(parameter: Parameter) -> dict[str, object]:
+    return {
+        "name": parameter.name,
+        "quantity": _quantity_payload(parameter.quantity),
+        "description": parameter.description,
+    }
+
+
+def _resource_payload(resource: Resource) -> dict[str, object]:
+    return {
+        "name": resource.name,
+        "kind": resource.kind,
+        "capacity": _quantity_payload(resource.capacity),
+    }
+
+
+def _canonical_payload(
+    method_name: str,
+    method_version: str,
+    target: str,
+    steps: tuple[PlanStep, ...],
+    parameters: tuple[Parameter, ...],
+    resources: tuple[Resource, ...],
+) -> dict[str, object]:
+    return {
         "method_name": method_name,
         "method_version": method_version,
         "target": target,
+        "parameters": [_parameter_payload(parameter) for parameter in parameters],
+        "resources": [_resource_payload(resource) for resource in resources],
         "steps": [
             {
                 "step_id": step.step_id,
                 "name": step.name,
-                "kind": step.kind.value,
-                "target": step.target.value,
-                "order": order,
-                "depends_on": sorted(step.depends_on),
+                "kind": step.kind,
+                "target": step.target,
+                "order": step.order,
+                "depends_on": list(step.depends_on),
             }
-            for order, step in enumerate(ordered_steps)
+            for step in steps
         ],
     }
+
+
+def _compute_plan_hash(
+    method_name: str,
+    method_version: str,
+    target: str,
+    steps: tuple[PlanStep, ...],
+    parameters: tuple[Parameter, ...],
+    resources: tuple[Resource, ...],
+) -> str:
+    payload = _canonical_payload(method_name, method_version, target, steps, parameters, resources)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -152,7 +189,6 @@ def compile_method(method: Method) -> Plan:
         raise MethodValidationError(method.name, gate_results)
 
     ordered = topological_order(method)
-    plan_hash = _compute_plan_hash(method.name, method.version, method.target.value, ordered)
     plan_steps = tuple(
         PlanStep(
             step_id=step.step_id,
@@ -164,6 +200,16 @@ def compile_method(method: Method) -> Plan:
         )
         for order, step in enumerate(ordered)
     )
+    parameters = tuple(sorted(method.parameters, key=lambda parameter: parameter.name))
+    resources = tuple(sorted(method.resources, key=lambda resource: resource.name))
+    plan_hash = _compute_plan_hash(
+        method.name,
+        method.version,
+        method.target.value,
+        plan_steps,
+        parameters,
+        resources,
+    )
     logger.info(
         "compiled method %r v%s -> plan %s (%d steps)", method.name, method.version, plan_hash[:12], len(plan_steps)
     )
@@ -173,4 +219,6 @@ def compile_method(method: Method) -> Plan:
         target=method.target.value,
         steps=plan_steps,
         plan_hash=plan_hash,
+        parameters=parameters,
+        resources=resources,
     )
