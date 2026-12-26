@@ -44,7 +44,7 @@ uv run --no-sync --offline --project projects/templates/template_methods_paper \
 ```
 
 Expected: passing tests and coverage above the 90% gate. Live collection
-counts are tracked in [`../../../docs/_generated/COUNTS.md`](../../../../docs/_generated/COUNTS.md).
+counts are tracked in [`../../../docs/_generated/COUNTS.md`](https://github.com/docxology/template/blob/main/docs/_generated/COUNTS.md).
 
 ## Execute the Analysis Pipeline
 

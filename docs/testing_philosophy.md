@@ -42,7 +42,7 @@ ships shared `Method` fixtures — `linear_method`, `diamond_method`, and one
 fixture per gate-failure mode).
 
 Live test count and coverage percentage:
-[`docs/_generated/COUNTS.md`](../../../../docs/_generated/COUNTS.md)
+[`docs/_generated/COUNTS.md`](https://github.com/docxology/template/blob/main/docs/_generated/COUNTS.md)
 (or `uv run pytest tests/ --collect-only -q` from the project directory).
 
 ## Test Organization

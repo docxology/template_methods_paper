@@ -16,7 +16,7 @@ file index lives in [`AGENTS.md`](AGENTS.md).
 |---|---|---|
 | [`agent_instructions.md`](agent_instructions.md) | Hard rules for AI agents; verification checklist | AI agents, all developers |
 | [`architecture.md`](architecture.md) | Layer table, dependency direction, forbidden patterns, how-to-add-a-method | Developers |
-| [`testing_philosophy.md`](testing_philosophy.md) | Zero-mock policy, test-file inventory (live counts → [`COUNTS.md`](../../../../docs/_generated/COUNTS.md)) | Developers, testers |
+| [`testing_philosophy.md`](testing_philosophy.md) | Zero-mock policy, test-file inventory (live counts → [`COUNTS.md`](https://github.com/docxology/template/blob/main/docs/_generated/COUNTS.md)) | Developers, testers |
 | [`rendering_pipeline.md`](rendering_pipeline.md) | Manuscript → PDF flow; `{{TOKEN}}` controls | Content authors, developers |
 | [`style_guide.md`](style_guide.md) | Code-style rules: zero-mock, library purity, thin orchestrator, explicit paths, type hints, error messages | Developers |
 | [`syntax_guide.md`](syntax_guide.md) | Markdown links, figure/table label registry, citation syntax, `{{TOKEN}}` reference | Content authors |

@@ -40,10 +40,10 @@ A methods-paper exemplar documenting and implementing a tested domain language f
 | [`manuscript/00_abstract.md`](manuscript/00_abstract.md) | repository documentation |
 | [`manuscript/01_introduction.md`](manuscript/01_introduction.md) | repository documentation |
 | [`manuscript/02_methodology.md`](manuscript/02_methodology.md) | repository documentation |
-| [`manuscript/02_methods.md`](manuscript/02_methods.md) | repository documentation |
+| [`manuscript/02_methodology.md`](manuscript/02_methodology.md) | repository documentation |
 | [`manuscript/03_results.md`](manuscript/03_results.md) | repository documentation |
 | [`manuscript/04_conclusion.md`](manuscript/04_conclusion.md) | repository documentation |
-| [`manuscript/04_discussion.md`](manuscript/04_discussion.md) | repository documentation |
+| [`manuscript/04_conclusion.md`](manuscript/04_conclusion.md) | repository documentation |
 | [`manuscript/05_experimental_setup.md`](manuscript/05_experimental_setup.md) | repository documentation |
 | [`manuscript/06_reproducibility.md`](manuscript/06_reproducibility.md) | repository documentation |
 | [`manuscript/07_scope_and_related_work.md`](manuscript/07_scope_and_related_work.md) | repository documentation |
