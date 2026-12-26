@@ -34,7 +34,7 @@ The suite spans `test_vocabulary.py`, `test_units.py`, `test_model.py`,
 `test_manuscript_variables.py`, and `test_methods_analysis_script.py`. Both
 the project `pyproject.toml` and the root pipeline gate coverage at **90%**.
 Live test count and coverage live in
-[`docs/_generated/COUNTS.md`](../../../../docs/_generated/COUNTS.md) — do
+[`docs/_generated/COUNTS.md`](https://github.com/docxology/template/blob/main/docs/_generated/COUNTS.md) — do
 not hardcode either number in prose.
 
 After modifying any `src/template_methods_paper/methods_dsl/` module, run:
