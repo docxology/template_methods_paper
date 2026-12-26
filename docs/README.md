@@ -98,3 +98,12 @@ grep -rnE "^(from|import) infrastructure" projects/templates/template_methods_pa
 - [../README.md](../README.md) — Project quick start.
 - [docs/manuscript/AGENTS.md](manuscript/AGENTS.md) — Manuscript directory rules and token/figure protocol.
 - [output_conventions.md](output_conventions.md) — Output directory structure and regeneration.
+
+## Repository standard and navigation
+
+- [documentation-index.md](documentation-index.md) — complete index of repository and standard documents
+- [repository-standard.md](repository-standard.md) — docxology public-repository standard followed here
+- [verification.md](verification.md) — reproducible verification commands and scope
+- [guides/getting-started.md](guides/getting-started.md) · [guides/testing.md](guides/testing.md) · [guides/manuscript-rendering.md](guides/manuscript-rendering.md) · [guides/versioning-and-releases.md](guides/versioning-and-releases.md)
+- [manuscript/README.md](manuscript/README.md) — manuscript sources and build/validation notes
+- [api/README.md](api/README.md) — API reference index

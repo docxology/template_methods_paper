@@ -61,3 +61,7 @@ token/figure protocol.
 - [`SYNTAX.md`](SYNTAX.md) — Pandoc citation / `{{TOKEN}}` / cross-reference conventions.
 - [`../../../docs/guides/manuscript-semantics.md`](../../../../docs/guides/manuscript-semantics.md) — Repository-wide manuscript semantics.
 - [`../../../AGENTS.md`](../../../AGENTS.md#permanent-canonical-exemplars) — public exemplar roster.
+
+## Public-repository standard
+
+The ordered `files` list in `config.yaml` is the standard validation entry point; hydrate token templates with `scripts/z_generate_manuscript_variables.py` before rendering.

@@ -7,7 +7,7 @@
   "CALIBRATION_STEP_COUNT": "4",
   "CALIBRATION_TARGET": "automated",
   "CONFIG_FIRST_AUTHOR": "Daniel Ari Friedman",
-  "CONFIG_HASH": "c4c6c688e76f5289",
+  "CONFIG_HASH": "76b75c90ede3233e",
   "CONFIG_KEYWORDS": "methods paper, domain-specific language, controlled methods, deterministic compilation, staged validation, dimensional analysis",
   "CONFIG_VERSION": "2.0.0",
   "DETERMINISM_CHECK": "Yes",

@@ -70,7 +70,7 @@ Every quantitative claim in [@sec:results] is either a generated variable
 sourced from a live analysis output or registered in `data/claim_ledger.yaml` for
 evidence-registry validation. The manuscript intentionally does not
 hand-transcribe volatile values, so prose and artifacts cannot disagree.
-Configuration provenance is itself injected: `c4c6c688e76f5289` is the
+Configuration provenance is itself injected: `76b75c90ede3233e` is the
 SHA-256 of `docs/manuscript/config.yaml` at build time, and
 `2026-12-25T02:47:06Z` records when the variables were generated
 (honoring `SOURCE_DATE_EPOCH` for byte-reproducible builds).
