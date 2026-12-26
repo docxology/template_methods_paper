@@ -202,7 +202,7 @@ for the library API.
 
 ## Optional hardening
 
-Default CI builds this template's wheel and runs focused behavioral tests. Further
+The standalone repository CI runs the locked test/coverage gate (and the template monorepo builds the shared wheel and focused behavioral tests). Further
 hardening can add independent examples, unit-system edge cases and publication-format consistency. The complete suites and native/provider acceptance remain opt-in;
 see [monorepo functional CI and hardening](https://github.com/docxology/template/blob/main/docs/development/ci.md) for commands
 and the evidence each lane establishes.

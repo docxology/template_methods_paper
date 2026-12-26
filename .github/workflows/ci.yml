@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --locked --extra dev
+      - name: Tests with branch coverage floor
+        run: uv run --locked --no-sync python -m pytest tests/ --cov=src --cov-branch --cov-fail-under=90
+      - name: Manuscript validation
+        run: uv run --locked --no-sync python -c "import yaml, pathlib; yaml.safe_load(pathlib.Path('docs/manuscript/config.yaml').read_text())"

@@ -26,5 +26,5 @@
   ],
   "license": "https://spdx.org/licenses/MIT",
   "name": "A Domain Language for Specifying Controlled Methods",
-  "version": "1.0.0"
+  "version": "2.0.0"
 }
