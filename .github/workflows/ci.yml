@@ -23,5 +23,7 @@ jobs:
           uv run --no-sync python scripts/build_api_docs.py --check
           uv run --no-sync python scripts/render_manuscript.py --root . --validate-only
           uv run --no-sync python scripts/check_compliance.py --root .
-      - name: Tests
-        run: uv run --no-sync pytest tests/ -q
+      - name: Lint
+        run: uv run --with ruff ruff check src tests scripts
+      - name: Tests with branch coverage floor
+        run: uv run --no-sync pytest tests/ -q --cov=src --cov-branch --cov-fail-under=90
