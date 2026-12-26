@@ -114,3 +114,5 @@ __all__ = [
     "write_json",
     "write_json_report",
 ]
+
+__version__ = "2.0.0"

@@ -115,3 +115,14 @@ project_config:
       - "plan"
       - "target"
     plan_hash_algorithm: "sha256"
+
+files:
+  - resolved/00_abstract.md
+  - resolved/01_introduction.md
+  - resolved/02_methodology.md
+  - resolved/03_results.md
+  - resolved/04_conclusion.md
+  - resolved/05_experimental_setup.md
+  - resolved/06_reproducibility.md
+  - resolved/07_scope_and_related_work.md
+  - resolved/99_references.md
