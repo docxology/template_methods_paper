@@ -28,6 +28,8 @@ from pathlib import Path
 
 import yaml
 
+from .snapshots import broken_links, rebase_links, resolved_sections, saved_variables
+
 MANUSCRIPT_DIR = Path("docs/manuscript")
 DEFAULT_OUTPUT_DIR = Path("output/manuscript")
 RENDER_SCHEMA = "docxology-manuscript-render/2"
@@ -151,6 +153,25 @@ def validate_manuscript(root: Path) -> list[dict[str, str]]:
         text = candidate.read_text(encoding="utf-8", errors="replace")
         if _PLACEHOLDER.search(text):
             placeholders.append(name)
+    snapshots = [name for name in names if name.startswith("resolved/")]
+    if snapshots:
+        stale = []
+        try:
+            expected = resolved_sections(root, snapshots, saved_variables(root))
+            stale = [
+                path.name for path, text in expected.items()
+                if not path.is_file() or path.read_bytes() != text.encode("utf-8")
+            ]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
+            stale.append(str(error))
+        checks.append(_check("manuscript.hydration", "required", not stale,
+                             ", ".join(stale) or "resolved sections match the templates and saved variables"))
+        broken = []
+        for name in ["README.md", *snapshots]:
+            if (base / name).is_file():
+                broken.extend(broken_links(root, base / name))
+        checks.append(_check("manuscript.links", "required", not broken,
+                             ", ".join(broken) or "relative manuscript targets exist"))
     checks.append(_check("manuscript.files.exist", "required", not missing, ", ".join(missing) or "all present and non-empty"))
     checks.append(
         _check("manuscript.placeholders", "required", not placeholders, ", ".join(placeholders) or "no unresolved placeholders")
@@ -239,7 +260,10 @@ def render_manuscript(
 
     out = (Path(output_dir) if output_dir else root / DEFAULT_OUTPUT_DIR).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    combined = "\n\n".join((base / name).read_text(encoding="utf-8").strip() for name in names) + "\n"
+    combined = "\n\n".join(
+        rebase_links((base / name).read_text(encoding="utf-8").strip(), (base / name).parent, out)
+        for name in names
+    ) + "\n"
     combined_path = out / "_combined_manuscript.md"
     combined_path.write_text(combined, encoding="utf-8")
 

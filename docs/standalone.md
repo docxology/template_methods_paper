@@ -45,8 +45,9 @@ record the exact Git commit you used.
 [Archived PDF record](https://zenodo.org/records/21086549) ·
 [Current manuscript source](manuscript/README.md)
 
-The root citation sidecars describe the v1.0.0 software release. The CFF uses
-the author's canonical ORCID URL.
+The root citation files describe the current source version. They retain the
+stable concept DOI and omit the release date while publication is pending.
+The archived release and its version DOI remain separate.
 [CFF](../CITATION.cff) · [CodeMeta](../codemeta.json) ·
 [Zenodo metadata](../.zenodo.json) · [Template #361](https://github.com/docxology/template/issues/361)
 

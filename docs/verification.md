@@ -25,7 +25,7 @@ python scripts/check_compliance.py --root .
 The checks establish that the code tests pass in the documented environment,
 that `docs/manuscript/` sources are complete and have no unresolved
 placeholders, that `docs/api/index.md` matches the generated source index,
-that version `2.0.0` agrees across package metadata, citation, and
+that version `2.0.0` agrees across package metadata, citation, CodeMeta, Zenodo, and
 changelog, and that all required docxology public-repository standard surfaces
 exist. They do not independently validate scientific claims or external
 services; repository-specific evidence and limitations live in `docs/` and the

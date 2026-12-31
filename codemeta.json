@@ -14,7 +14,6 @@
     }
   ],
   "codeRepository": "https://github.com/docxology/template_methods_paper",
-  "dateModified": "2026-07-10",
   "identifier": "10.5281/zenodo.21086548",
   "keywords": [
     "methods paper",
@@ -26,5 +25,5 @@
   ],
   "license": "https://spdx.org/licenses/MIT",
   "name": "A Domain Language for Specifying Controlled Methods",
-  "version": "1.0.0"
+  "version": "2.0.0"
 }
