@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check version consistency across pyproject, package, CITATION.cff, and CHANGELOG."""
+"""Check version consistency across package, citations, CodeMeta, Zenodo, and changelog."""
 
 from __future__ import annotations
 

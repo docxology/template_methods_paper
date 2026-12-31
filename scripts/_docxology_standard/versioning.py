@@ -8,10 +8,12 @@ Every repository must declare one version consistently in:
 * the package ``__version__`` (``src/<package>/__init__.py``)
 * ``CITATION.cff`` -> ``version``
 * ``CHANGELOG.md`` -> newest released heading
+* ``codemeta.json`` and ``.zenodo.json`` -> source version
 """
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -133,6 +135,25 @@ def check_versioning(root: Path, package: str | None = None) -> dict[str, object
 
     cited = citation_version(root)
     checks.append(_check("versioning.citation", "required", cited == recorded, f"CITATION.cff version: {cited!r}"))
+    for filename in ("codemeta.json", ".zenodo.json"):
+        path = root / filename
+        if pkg_name != "template_methods_paper" and not path.exists():
+            # Source-only exports may omit the package but still declare this project.
+            try:
+                project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project")
+            except (OSError, ValueError):
+                project = None
+            if not isinstance(project, dict) or project.get("name") != "template_methods_paper":
+                continue
+        try:
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+            version = metadata.get("version") if isinstance(metadata, dict) else None
+            detail = f"{filename} version {version!r} vs pyproject {recorded!r}"
+        except (OSError, ValueError) as error:
+            version = None
+            detail = f"cannot read {filename}: {error}"
+        check_id = f"versioning.{filename.strip('.').split('.')[0]}"
+        checks.append(_check(check_id, "required", isinstance(version, str) and version == recorded, detail))
     fields = citation_fields(root)
     for key, present in fields.items():
         checks.append(_check(f"versioning.citation.{key}", "required", present, f"CITATION.cff field {key!r}"))

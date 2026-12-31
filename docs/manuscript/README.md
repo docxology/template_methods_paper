@@ -60,8 +60,28 @@ token/figure protocol.
 
 - [`SYNTAX.md`](SYNTAX.md) — Pandoc citation / `{{TOKEN}}` / cross-reference conventions.
 - [`../../../docs/guides/manuscript-semantics.md`](https://github.com/docxology/template/blob/main/docs/guides/manuscript-semantics.md) — Repository-wide manuscript semantics.
-- [`../../../AGENTS.md`](../../../AGENTS.md#permanent-canonical-exemplars) — public exemplar roster.
+- [Monorepo projects guide](https://github.com/docxology/template/blob/main/projects/AGENTS.md#permanent-canonical-exemplars) — public exemplar roster.
 
 ## Public-repository standard
 
-The ordered `files` list in `config.yaml` is the standard validation entry point; hydrate token templates with `scripts/z_generate_manuscript_variables.py` before rendering.
+Edit the numbered Markdown templates here. The ordered `files` list in
+`config.yaml` points at generated copies under `resolved/`. From the standalone
+repository root, run the following after changing a section or analysis input.
+
+```bash
+uv run --no-sync python scripts/methods_analysis.py
+uv run --no-sync python scripts/z_generate_manuscript_variables.py
+uv run --no-sync python scripts/render_manuscript.py --root . --validate-only
+uv run --no-sync python scripts/render_manuscript.py --root . --formats md,html
+uv run --no-sync python scripts/render_manuscript.py --root . --check
+```
+
+Hydration writes the pipeline tree under `output/manuscript/` and refreshes the
+standalone sections. Use `--snapshot-only` on the hydration command to replay
+the saved build variables when only the standalone copies need rebuilding.
+Validation compares the copies with their templates and saved values, checks
+the configuration and analysis values against the current inputs, and verifies
+local links in this guide and the configured sections. A replay preserves the
+recorded build environment and artifact counts. If an analysis value changes,
+run full hydration before rendering. The `--allow-draft` option leaves the
+tracked sections untouched and permits fallback values under `output/`.
