@@ -10,7 +10,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from _docxology_standard.compliance import audit_fleet, audit_repo, format_markdown, json_dump  # noqa: E402
+from _docxology_standard.compliance import (
+    audit_fleet,
+    audit_repo,
+    format_markdown,
+    json_dump,
+)
 
 
 def main(argv: list[str] | None = None) -> int:

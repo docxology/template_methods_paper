@@ -26,10 +26,10 @@ def test_src_all_reexports_every_methods_dsl_public_symbol():
 
 def test_documented_usage_example_from_src_agents_md():
     from template_methods_paper import (
+        EXPORT_RECEIPT_SCHEMA,
         all_example_methods,
         compile_method,
         export_receipt,
-        EXPORT_RECEIPT_SCHEMA,
         run_all_gates,
     )
 
@@ -43,7 +43,11 @@ def test_documented_usage_example_from_src_agents_md():
 
 
 def test_export_receipt_end_to_end_from_top_level_package():
-    from template_methods_paper import all_example_methods, compile_method, export_receipt
+    from template_methods_paper import (
+        all_example_methods,
+        compile_method,
+        export_receipt,
+    )
 
     plan = compile_method(all_example_methods()[0])
     receipt = export_receipt(plan)

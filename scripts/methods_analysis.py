@@ -26,13 +26,16 @@ for _path in (PROJECT_ROOT, PROJECT_ROOT / "src", PROJECT_ROOT / "_template_reso
     if text not in sys.path:
         sys.path.insert(0, text)
 
-import matplotlib.pyplot as plt  # noqa: E402
-
-from infrastructure.documentation.generated_figure_registry import (  # noqa: E402
+import matplotlib.pyplot as plt
+from infrastructure.documentation.generated_figure_registry import (
     write_generated_figure_registry,
 )
-from template_methods_paper.figure_specs import FIGURE_REGISTRY_SCHEMA, METHODS_FIGURE_SPECS  # noqa: E402
-from template_methods_paper.methods_dsl import (  # noqa: E402
+
+from template_methods_paper.figure_specs import (
+    FIGURE_REGISTRY_SCHEMA,
+    METHODS_FIGURE_SPECS,
+)
+from template_methods_paper.methods_dsl import (
     all_example_methods,
     compile_method,
     demo_chain_report,
@@ -40,7 +43,7 @@ from template_methods_paper.methods_dsl import (  # noqa: E402
     write_all_exports,
     write_json_report,
 )
-from template_methods_paper.project_paths import project_output_dirs  # noqa: E402
+from template_methods_paper.project_paths import project_output_dirs
 
 
 def run_methods_analysis(project_root: Path | None = None) -> list[Path]:

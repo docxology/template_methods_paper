@@ -87,7 +87,10 @@ def semantic_gate(method: Method) -> GateResult:
 
 def plan_gate(method: Method) -> GateResult:
     """Check the step-dependency graph is acyclic (a valid DAG)."""
-    from .compiler import CycleError, topological_order  # local import avoids a cycle with compiler.py
+    from .compiler import (  # local import avoids a cycle with compiler.py
+        CycleError,
+        topological_order,
+    )
 
     try:
         topological_order(method)

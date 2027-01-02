@@ -8,8 +8,8 @@ STANDARD_VERSION = "0.1.0"
 SEVERITY_LEVELS = ("critical", "major", "medium", "minor", "ambitious")
 
 __all__ = [
+    "SEVERITY_LEVELS",
     "STANDARD_NAME",
     "STANDARD_VERSION",
-    "SEVERITY_LEVELS",
     "__version__",
 ]

@@ -160,7 +160,9 @@ def test_committed_manuscript_variables_match_current_config_and_plans():
 
 
 def test_committed_resolved_manuscript_matches_committed_variables(tmp_path):
-    from infrastructure.rendering.manuscript_injection import write_resolved_manuscript_tree
+    from infrastructure.rendering.manuscript_injection import (
+        write_resolved_manuscript_tree,
+    )
 
     shutil.copytree(PROJECT_ROOT / "docs" / "manuscript", tmp_path / "docs" / "manuscript")
     variables = json.loads((PROJECT_ROOT / "output" / "data" / "manuscript_variables.json").read_text(encoding="utf-8"))
