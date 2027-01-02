@@ -19,11 +19,11 @@ for _path in (VENDORED_INFRA, SRC):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-import pytest  # noqa: E402
+import pytest
 
-from template_methods_paper.methods_dsl.model import Method, Parameter, Resource, Step  # noqa: E402
-from template_methods_paper.methods_dsl.units import Quantity  # noqa: E402
-from template_methods_paper.methods_dsl.vocabulary import StepKind, Target  # noqa: E402
+from template_methods_paper.methods_dsl.model import Method, Parameter, Resource, Step
+from template_methods_paper.methods_dsl.units import Quantity
+from template_methods_paper.methods_dsl.vocabulary import StepKind, Target
 
 # Shared fixtures: minimal valid and deliberately-invalid Method objects.
 # No mocks — every fixture is a real, fully-constructed Method.

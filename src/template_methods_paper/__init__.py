@@ -20,12 +20,11 @@ here so callers (scripts, tests, manuscript variable generation) can write
 from __future__ import annotations
 
 from .methods_dsl import (
+    EXPORT_RECEIPT_SCHEMA,
     GATE_COUNT,
     CycleError,
     Dimension,
     DimensionError,
-    EXPORT_RECEIPT_SCHEMA,
-    export_receipt,
     GateResult,
     Method,
     MethodModelError,
@@ -46,6 +45,7 @@ from .methods_dsl import (
     compile_method,
     demo_chain_report,
     dimension_of,
+    export_receipt,
     known_units,
     pbs_preparation_method,
     plan_gate,
@@ -68,6 +68,7 @@ from .methods_dsl import (
 )
 
 __all__ = [
+    "EXPORT_RECEIPT_SCHEMA",
     "GATE_COUNT",
     "CycleError",
     "Dimension",
@@ -91,9 +92,8 @@ __all__ = [
     "check_compatible",
     "compile_method",
     "demo_chain_report",
-    "EXPORT_RECEIPT_SCHEMA",
-    "export_receipt",
     "dimension_of",
+    "export_receipt",
     "known_units",
     "pbs_preparation_method",
     "plan_gate",

@@ -31,8 +31,14 @@ def hydrate(root: Path, *, allow_draft: bool = False, snapshot_only: bool = Fals
     from _docxology_standard.manuscript import load_config
     from _docxology_standard.snapshots import resolved_sections, saved_variables
     from infrastructure.core.files.secure_write import atomic_write_bytes_confined
-    from infrastructure.rendering.manuscript_injection import write_resolved_manuscript_tree
-    from template_methods_paper.manuscript_variables import generate_variables, save_variables
+    from infrastructure.rendering.manuscript_injection import (
+        write_resolved_manuscript_tree,
+    )
+
+    from template_methods_paper.manuscript_variables import (
+        generate_variables,
+        save_variables,
+    )
 
     root = root.resolve()
     names = load_config(root).get("files")

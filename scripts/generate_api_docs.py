@@ -12,8 +12,8 @@ for _path in (PROJECT_ROOT, PROJECT_ROOT / "src", PROJECT_ROOT / "_template_reso
     if path_text not in sys.path:
         sys.path.insert(0, path_text)
 
-from infrastructure.core.logging.utils import get_logger, log_success  # noqa: E402
-from infrastructure.documentation.glossary_gen import (  # noqa: E402
+from infrastructure.core.logging.utils import get_logger, log_success
+from infrastructure.documentation.glossary_gen import (
     build_api_index,
     generate_markdown_table,
 )

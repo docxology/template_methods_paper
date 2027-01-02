@@ -7,7 +7,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scripts._docxology_standard.manuscript import render_manuscript, validate_manuscript
+from scripts._docxology_standard.manuscript import (
+    render_manuscript,
+    validate_manuscript,
+)
 from scripts._docxology_standard.snapshots import broken_links, rebase_links
 from scripts._docxology_standard.versioning import check_versioning
 from scripts.z_generate_manuscript_variables import hydrate

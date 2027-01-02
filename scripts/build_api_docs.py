@@ -27,8 +27,7 @@ def _sig(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
 
 def _modname(path: Path) -> str:
     rel = path.relative_to(ROOT).as_posix()
-    if rel.startswith("src/"):
-        rel = rel[4:]
+    rel = rel.removeprefix("src/")
     return rel[:-3].replace("/", ".")
 
 

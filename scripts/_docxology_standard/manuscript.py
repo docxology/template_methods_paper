@@ -59,9 +59,9 @@ def load_config(root: Path) -> dict[str, object]:
     """Load ``docs/manuscript/config.yaml`` and return its mapping."""
     config_path = manuscript_dir(root) / "config.yaml"
     data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("docs/manuscript/config.yaml must contain a mapping")
-    return data
+    if isinstance(data, dict):
+        return data
+    raise ValueError("docs/manuscript/config.yaml must contain a mapping")
 
 
 def _listed_files(root: Path, config: dict[str, object]) -> tuple[list[str], list[str]]:

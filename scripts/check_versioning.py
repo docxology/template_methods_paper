@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from _docxology_standard.versioning import check_versioning  # noqa: E402
+from _docxology_standard.versioning import check_versioning
 
 
 def main(argv: list[str] | None = None) -> int:

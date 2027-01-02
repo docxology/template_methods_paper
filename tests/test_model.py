@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from template_methods_paper.methods_dsl.model import Method, MethodModelError, Parameter, Resource, Step
+from template_methods_paper.methods_dsl.model import (
+    Method,
+    MethodModelError,
+    Parameter,
+    Resource,
+    Step,
+)
 from template_methods_paper.methods_dsl.units import Quantity
 from template_methods_paper.methods_dsl.vocabulary import StepKind, Target
 

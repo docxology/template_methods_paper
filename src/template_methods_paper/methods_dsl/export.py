@@ -15,7 +15,6 @@ from pathlib import Path
 
 from .compiler import Plan
 
-
 EXPORT_RECEIPT_SCHEMA = "template-methods-paper-export-receipt-v1"
 
 
